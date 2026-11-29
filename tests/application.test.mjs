@@ -504,6 +504,218 @@ test("returns a structured bad-input response for an empty lookup", async () => 
   });
 });
 
+test("serves a valid recipe cache hit from the active user's scope", async () => {
+  const onMessage = createChromeEvent();
+  const cachedResponse = {
+    ok: true,
+    data: {
+      isDish: true,
+      confidence: 0.94,
+      dishCount: 1,
+      dishName: "Pad Thai",
+      language: "th",
+      recipe: { ingredients: ["noodles"], steps: ["Cook the noodles."] },
+    },
+  };
+  const storageData = {};
+  const cacheLookups = [];
+  let geminiCalls = 0;
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    storage: {
+      local: {
+        async set(values) {
+          Object.assign(storageData, values);
+        },
+      },
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    userSession: {
+      async getCurrentUser() {
+        return "user-123";
+      },
+    },
+    recipeCache: {
+      async get(userId, request) {
+        cacheLookups.push({ userId, request });
+        return cachedResponse;
+      },
+      async set() {
+        assert.fail("A cache hit should not write a new cache entry.");
+      },
+    },
+    geminiClientReady: Promise.resolve(async () => {
+      geminiCalls += 1;
+      return { ok: true, data: {} };
+    }),
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  let response;
+
+  onMessage.dispatch(
+    { type: "IDENTIFY_DISH_FROM_TEXT", payload: { text: "Pad Thai" } },
+    { id: "test-extension", tab: { id: 7 } },
+    (value) => { response = value; },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(JSON.parse(JSON.stringify(cacheLookups)), [{
+    userId: "user-123",
+    request: { type: "text", text: "Pad Thai" },
+  }]);
+  assert.equal(geminiCalls, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(response.payload)), cachedResponse);
+  assert.deepEqual(JSON.parse(JSON.stringify(storageData.recipeResponse)), cachedResponse);
+});
+
+test("fetches and caches a fresh result when the active user's cache misses", async () => {
+  const onMessage = createChromeEvent();
+  const freshResponse = {
+    ok: true,
+    data: {
+      isDish: false,
+      confidence: 0.2,
+      dishCount: 0,
+      dishName: null,
+      language: "en",
+      recipe: null,
+    },
+  };
+  const cacheWrites = [];
+  let geminiCalls = 0;
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    storage: {
+      local: { async set() {} },
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    userSession: {
+      async getCurrentUser() {
+        return "user-456";
+      },
+    },
+    recipeCache: {
+      async get() {
+        return null;
+      },
+      async set(userId, request, response) {
+        cacheWrites.push({ userId, request, response });
+      },
+    },
+    geminiClientReady: Promise.resolve(async (text) => {
+      geminiCalls += 1;
+      assert.equal(text, "not a dish");
+      return freshResponse;
+    }),
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  let response;
+
+  onMessage.dispatch(
+    { type: "IDENTIFY_DISH_FROM_TEXT", payload: { text: "not a dish" } },
+    { id: "test-extension", tab: { id: 7 } },
+    (value) => { response = value; },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(geminiCalls, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(cacheWrites)), [{
+    userId: "user-456",
+    request: { type: "text", text: "not a dish" },
+    response: freshResponse,
+  }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(response.payload)), freshResponse);
+});
+
+test("does not use a cached image result without image permission", async () => {
+  const onMessage = createChromeEvent();
+  const storageData = {};
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    storage: {
+      local: {
+        async set(values) {
+          Object.assign(storageData, values);
+        },
+      },
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    userSession: { async getCurrentUser() { return "user-123"; } },
+    recipeCache: {
+      async get() {
+        assert.fail("Image cache must not be checked without permission.");
+      },
+      async set() {
+        assert.fail("Permission errors must not be cached.");
+      },
+    },
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  let response;
+
+  onMessage.dispatch(
+    {
+      type: "IDENTIFY_DISH_FROM_IMAGE",
+      payload: {
+        imageUrl: "https://example.test/food.jpg",
+        imagePermissionGranted: false,
+      },
+    },
+    { id: "test-extension", tab: { id: 7 } },
+    (value) => { response = value; },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(response.type, "COOKS_ERROR");
+  assert.equal(response.payload.error.code, "permission_denied");
+  assert.equal(storageData.recipeResponse.error.code, "permission_denied");
+});
+
 test("uses the active highlighted text for an in-page lookup request", async () => {
   const messageListeners = createChromeEvent();
   const requests = [];
