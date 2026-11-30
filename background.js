@@ -5,24 +5,70 @@ function lookupError(code, message) {
   return { ok: false, error: { code, message } };
 }
 
+async function getRecipeCacheScope() {
+  const cache = globalThis.recipeCache;
+  if (!cache) return null;
+
+  const session = globalThis.userSession;
+  if (!session || typeof session.getCurrentUser !== "function") {
+    throw new Error("The user session service is unavailable for recipe caching.");
+  }
+
+  const userId = await session.getCurrentUser();
+  if (typeof userId !== "string" || !userId.trim()) {
+    throw new Error("The current user could not be determined for recipe caching.");
+  }
+  return { cache, userId: userId.trim() };
+}
+
+async function readCachedRecipe(scope, request) {
+  if (!scope) return null;
+  try {
+    return await scope.cache.get(scope.userId, request);
+  } catch (error) {
+    console.error("Could not read the recipe cache:", error);
+    return null;
+  }
+}
+
+async function writeCachedRecipe(scope, request, response) {
+  if (!scope) return;
+  try {
+    await scope.cache.set(scope.userId, request, response);
+  } catch (error) {
+    console.error("Could not write the recipe cache:", error);
+  }
+}
+
 function processTextSelection(selectedText) {
   return chrome.storage.local.set({
     selectedText,
     selectedImageUrl: "",
     recipeResponse: null
   }).then(() => {
-    const clientReady = globalThis.geminiClientReady;
-    if (!clientReady) {
-      throw new Error("Gemini text detection did not initialize. Check the service worker console.");
-    }
-    return clientReady.then((detectDishFromText) => {
+    const request = { type: "text", text: selectedText };
+    return getRecipeCacheScope().then(async (scope) => {
+      const cachedResponse = await readCachedRecipe(scope, request);
+      if (cachedResponse) {
+        await chrome.storage.local.set({ recipeResponse: cachedResponse });
+        return cachedResponse;
+      }
+
+      const clientReady = globalThis.geminiClientReady;
+      if (!clientReady) {
+        throw new Error("Gemini text detection did not initialize. Check the service worker console.");
+      }
+      const detectDishFromText = await clientReady;
       if (typeof detectDishFromText !== "function") {
         throw new Error("Gemini text detection failed to load. Check config.js and the service worker console.");
       }
-      return detectDishFromText(selectedText);
+      return detectDishFromText(selectedText).then(async (result) => {
+        await chrome.storage.local.set({ recipeResponse: result });
+        await writeCachedRecipe(scope, request, result);
+        return result;
+      });
     });
-  }).then((result) => chrome.storage.local.set({ recipeResponse: result })
-    .then(() => result))
+  })
     .catch((error) => {
       console.error("Could not process the selected text:", error);
       const recipeResponse = lookupError(
@@ -48,27 +94,47 @@ function processImageSelection({
     recipeResponse: null
   }).then(() => {
     if (!imagePermissionGranted) {
-      return {
+      const result = {
         ok: false,
         error: {
           code: "permission_denied",
           message: "Allow Cooks to access this image's website to identify it."
         }
       };
+      return chrome.storage.local.set({ recipeResponse: result }).then(() => result);
     }
-    const clientReady = globalThis.geminiClientReady;
-    if (!clientReady) {
-      throw new Error("Gemini image detection did not initialize. Check the service worker console.");
-    }
-    return clientReady.then((detect) => {
+    const request = {
+      type: "image",
+      imageUrl,
+      altText,
+      pageUrl,
+      imageWidth,
+      imageHeight,
+    };
+    return getRecipeCacheScope().then(async (scope) => {
+      const cachedResponse = await readCachedRecipe(scope, request);
+      if (cachedResponse) {
+        await chrome.storage.local.set({ recipeResponse: cachedResponse });
+        return cachedResponse;
+      }
+
+      const clientReady = globalThis.geminiClientReady;
+      if (!clientReady) {
+        throw new Error("Gemini image detection did not initialize. Check the service worker console.");
+      }
+      const detect = await clientReady;
       const detector = detect?.detectDishFromImage || globalThis.detectDishFromImage;
       if (typeof detector !== "function") {
         throw new Error("Gemini image detection failed to load. Check config.js and the service worker console.");
       }
-      return detector({ imageUrl, altText, pageUrl, imageWidth, imageHeight });
+      return detector({ imageUrl, altText, pageUrl, imageWidth, imageHeight })
+        .then(async (result) => {
+          await chrome.storage.local.set({ recipeResponse: result });
+          await writeCachedRecipe(scope, request, result);
+          return result;
+        });
     });
-  }).then((result) => chrome.storage.local.set({ recipeResponse: result })
-    .then(() => result))
+  })
     .catch((error) => {
       console.error("Could not process the selected image:", error);
       const recipeResponse = lookupError(

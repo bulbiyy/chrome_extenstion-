@@ -70,6 +70,12 @@ server. `CooksUserSession.signIn(profile)`,
 `CooksUserSession.getCurrentUser()`, and `CooksUserSession.signOut()` manage the
 active profile and transient selection data.
 
+Successful text and image lookups are cached locally for 24 hours. Cache
+entries are validated for age and recipe response shape before use; expired or
+malformed entries are discarded and fetched again. Cache keys are hashed and
+scoped to the active user (including the anonymous user), and image permission
+is checked before a cached image result can be used.
+
 Run the full automated test suite without calling the API:
 
 ```sh
