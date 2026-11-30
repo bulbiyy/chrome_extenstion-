@@ -3,7 +3,7 @@
   "name": "Cooks",
   "version": "1.0.0",
   "icons": {
-    "icon": "assets/cooksicon.png"
+    "128": "assets/cooksicon.png"
   },
   "description": "Discover recipes for dishes you find online.",
   "action": {
