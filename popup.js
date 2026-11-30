@@ -210,6 +210,18 @@ async function loadPopupImage() {
   }
 }
  
+chrome.storage.onChanged?.addListener((changes, areaName) => {
+  if (
+    areaName !== "local" ||
+    (!changes.recipeResponse && !changes.selectedImageUrl)
+  ) {
+    return;
+  }
+
+  loadRecipeResponse();
+  loadPopupImage();
+});
+
 loadRecipeResponse();
 loadPopupImage();
 

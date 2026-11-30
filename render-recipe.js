@@ -68,7 +68,7 @@
       return {
         name: data.dishName,
         category: data.category || "RECIPE",
-        description: data.description || "Recipe generated from your selected text.",
+        description: data.description || "Recipe generated from your selected query.",
         cookTime: data.cookTime || "",
         servings: data.servings || "",
         difficulty: data.difficulty || "",

@@ -92,6 +92,7 @@ function createPopupHarness(storageData = {}, protocol = "https:") {
   elements.get("dish-name").textContent = "Creamy Tomato Pasta";
   elements.get("recipe-status").hidden = true;
   const imageTag = new FakeElement("image-tag");
+  const storageChangeListeners = [];
   const document = {
     getElementById: (id) => elements.get(id) || null,
     querySelector: (selector) => selector === ".image-tag" ? imageTag : null,
@@ -99,6 +100,11 @@ function createPopupHarness(storageData = {}, protocol = "https:") {
   };
   const chrome = {
     storage: {
+      onChanged: {
+        addListener(listener) {
+          storageChangeListeners.push(listener);
+        },
+      },
       local: {
         async get(keys) {
           const names = Array.isArray(keys) ? keys : [keys];
@@ -127,7 +133,17 @@ function createPopupHarness(storageData = {}, protocol = "https:") {
     URL,
   });
 
-  return { context, elements, imageTag, storageData };
+  return {
+    context,
+    elements,
+    imageTag,
+    storageData,
+    dispatchStorageChange(changes, areaName = "local") {
+      for (const listener of storageChangeListeners) {
+        listener(changes, areaName);
+      }
+    },
+  };
 }
 
 async function loadPopupScripts(context) {
@@ -374,6 +390,51 @@ test("displays a selected image and falls back if it fails to load", async () =>
   assert.equal(image.src, "chrome-extension://test/assets/pasta.svg");
   assert.equal(image.alt, "Illustration of a bowl of tomato pasta");
   assert.equal(imageTag.textContent, "RECIPE IDEA");
+});
+
+test("refreshes the popup when a new image lookup result is stored", async () => {
+  const previousResponse = {
+    ok: true,
+    data: {
+      isDish: true,
+      confidence: 0.9,
+      dishCount: 1,
+      dishName: "Pad Thai",
+      language: "th",
+      recipe: { ingredients: ["noodles"], steps: ["Cook the noodles."] },
+    },
+  };
+  const nextResponse = {
+    ok: true,
+    data: {
+      isDish: true,
+      confidence: 0.92,
+      dishCount: 1,
+      dishName: "Gobi Manchurian",
+      language: "en",
+      recipe: { ingredients: ["cauliflower"], steps: ["Fry the cauliflower."] },
+    },
+  };
+  const { context, elements, imageTag, storageData, dispatchStorageChange } =
+    createPopupHarness({
+      recipeResponse: previousResponse,
+      selectedImageUrl: "",
+    });
+  await loadPopupScripts(context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(elements.get("dish-name").textContent, "Pad Thai");
+
+  storageData.recipeResponse = nextResponse;
+  storageData.selectedImageUrl = "https://example.test/gobi.jpg";
+  dispatchStorageChange({
+    recipeResponse: { newValue: nextResponse },
+    selectedImageUrl: { newValue: storageData.selectedImageUrl },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(elements.get("dish-name").textContent, "Gobi Manchurian");
+  assert.equal(elements.get("dish-image").src, "https://example.test/gobi.jpg");
+  assert.equal(imageTag.textContent, "SELECTED IMAGE");
 });
 
 test("uses the bundled image when no selected image is available", async () => {
