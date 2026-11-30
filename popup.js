@@ -1,4 +1,108 @@
 let currentDishData = null;
+let currentDishImage = null;
+let imageLoadVersion = 0;
+
+function getBundledRecipeImage() {
+  return chrome.runtime.getURL("assets/pasta.svg");
+}
+
+function setBundledRecipeImage(image, imageTag, credit, tagText = "RECIPE IDEA") {
+  image.dataset.source = "test";
+  image.src = getBundledRecipeImage();
+  image.alt = "Illustration of a bowl of tomato pasta";
+  imageTag && (imageTag.textContent = tagText);
+  if (credit) {
+    credit.hidden = true;
+    credit.removeAttribute("href");
+    credit.textContent = "";
+  }
+  currentDishImage = null;
+}
+
+function stripHtml(value) {
+  return String(value || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function findDishImage(dishName) {
+  const search = new URL("https://commons.wikimedia.org/w/api.php");
+  search.search = new URLSearchParams({
+    action: "query",
+    generator: "search",
+    gsrsearch: dishName,
+    gsrnamespace: "6",
+    gsrlimit: "20",
+    prop: "imageinfo",
+    iiprop: "url|extmetadata",
+    iiurlwidth: "600",
+    format: "json",
+    origin: "*",
+  }).toString();
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  let response;
+  try {
+    response = await fetch(search.href, { signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (!response.ok) {
+    throw new Error(`Wikimedia Commons image search returned HTTP ${response.status}.`);
+  }
+
+  const result = await response.json();
+  const pages = Object.values(result?.query?.pages || {}).sort(
+    (first, second) => (first.index ?? Infinity) - (second.index ?? Infinity),
+  );
+  for (const page of pages) {
+    const info = page?.imageinfo?.[0];
+    const imageUrl = info?.thumburl || info?.url;
+    const sourceUrl = info?.descriptionurl;
+    if (
+      !/\.(jpe?g|png|webp)$/i.test(page?.title || "") ||
+      !isCommonsImageUrl(imageUrl) ||
+      !isCommonsUrl(sourceUrl, "commons.wikimedia.org")
+    ) {
+      continue;
+    }
+
+    const artist = stripHtml(info.extmetadata?.Artist?.value);
+    const license = stripHtml(info.extmetadata?.LicenseShortName?.value);
+    const credit = [
+      artist ? `Photo: ${artist}` : "Photo via Wikimedia Commons",
+      license,
+    ].filter(Boolean).join(" · ");
+    return { url: imageUrl, sourceUrl, credit };
+  }
+  return null;
+}
+
+function isCommonsUrl(value, hostname) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && parsed.hostname === hostname;
+  } catch {
+    return false;
+  }
+}
+
+function isCommonsImageUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" &&
+      ["upload.wikimedia.org", "thumb.wikimedia.org"].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
 
 // Load saved recipe result
 async function loadRecipeResponse() {
@@ -33,6 +137,7 @@ async function loadRecipeResponse() {
     currentDishData = isValidDish(response.data) ? response.data : null;
     CooksRender.renderRecipe(response.data);
     if (currentDishData) {
+      await loadPopupImage();
       await updateSaveButtonState();
     } else {
       setSaveButtonEnabled(false);
@@ -146,6 +251,8 @@ async function toggleSavedRecipe() {
       : [...savedRecipes, {
           ...currentDishData,
           savedImage: document.getElementById("dish-image")?.src || "",
+          savedImageCredit: currentDishImage?.credit || "",
+          savedImageSource: currentDishImage?.sourceUrl || "",
           savedAt: new Date().toISOString()
         }];
 
@@ -166,47 +273,74 @@ async function toggleSavedRecipe() {
   }
 }
  
-// Load selected recipe image
-async function loadPopupImage() {
+// Prefer the page's selected image, then find a matching Wikimedia Commons photo.
+async function loadPopupImage({ ignoreSelectedImage = false } = {}) {
   const image = document.getElementById("dish-image");
   if (!image) {
     console.error("Could not find the popup image element.");
     return;
   }
  
+  const version = ++imageLoadVersion;
   const imageTag = document.querySelector(".image-tag");
-  const testImageUrl = chrome.runtime.getURL("assets/pasta.svg");
-  image.dataset.source = "test";
-  image.addEventListener("error", () => {
-    if (image.dataset.source === "selected") {
-      image.dataset.source = "test";
-      image.src = testImageUrl;
-      image.alt = "Illustration of a bowl of tomato pasta";
-      if (imageTag) {
-        imageTag.textContent = "RECIPE IDEA";
+  const credit = document.getElementById("image-credit");
+  if (!image.dataset.errorHandlerRegistered) {
+    image.addEventListener("error", () => {
+      if (image.dataset.source === "selected") {
+        loadPopupImage({ ignoreSelectedImage: true });
+      } else if (image.dataset.source === "dish") {
+        console.error("Could not load the related dish image:", image.src);
+        setBundledRecipeImage(image, imageTag, credit, "PHOTO UNAVAILABLE");
+      } else {
+        console.error("Could not load the bundled recipe image:", image.src);
       }
-      return;
-    }
- 
-    console.error("Could not load the test image:", testImageUrl);
-  });
- 
+    });
+    image.dataset.errorHandlerRegistered = "true";
+  }
+
   try {
-    const imageUrl = await getSelectedImage();
-    if (!imageUrl) {
-      image.src = testImageUrl;
+    const selectedImageUrl = ignoreSelectedImage ? null : await getSelectedImage();
+    if (version !== imageLoadVersion) return;
+    if (selectedImageUrl) {
+      currentDishImage = null;
+      image.dataset.source = "selected";
+      image.src = selectedImageUrl;
+      image.alt = "Image selected from a webpage";
+      if (imageTag) imageTag.textContent = "SELECTED IMAGE";
+      if (credit) credit.hidden = true;
       return;
     }
- 
-    image.dataset.source = "selected";
-    image.src = imageUrl;
-    image.alt = "Image selected from a webpage";
-    if (imageTag) {
-      imageTag.textContent = "SELECTED IMAGE";
+
+    const dishName =
+      currentDishData?.dishName ||
+      document.getElementById("dish-name")?.textContent?.trim();
+    if (!dishName) {
+      setBundledRecipeImage(image, imageTag, credit);
+      return;
+    }
+
+    const dishImage = await findDishImage(dishName);
+    if (version !== imageLoadVersion) return;
+    if (!dishImage) {
+      console.warn(`No related Wikimedia Commons image was found for "${dishName}".`);
+      setBundledRecipeImage(image, imageTag, credit);
+      return;
+    }
+
+    currentDishImage = dishImage;
+    image.dataset.source = "dish";
+    image.src = dishImage.url;
+    image.alt = `Photo of ${dishName}`;
+    if (imageTag) imageTag.textContent = "DISH PHOTO";
+    if (credit) {
+      credit.href = dishImage.sourceUrl;
+      credit.textContent = dishImage.credit;
+      credit.hidden = !dishImage.credit;
     }
   } catch (error) {
-    console.error("Could not load the selected image:", error);
-    image.src = testImageUrl;
+    if (version !== imageLoadVersion) return;
+    console.error("Could not load a related recipe image:", error);
+    setBundledRecipeImage(image, imageTag, credit, "PHOTO UNAVAILABLE");
   }
 }
  
@@ -294,6 +428,18 @@ async function refreshFavorites() {
     image.alt = "";
     const name = document.createElement("strong");
     name.textContent = recipe.dishName;
+    const copy = document.createElement("div");
+    copy.className = "favorite-copy";
+    copy.append(name);
+    if (recipe.savedImageCredit && recipe.savedImageSource) {
+      const imageCredit = document.createElement("a");
+      imageCredit.className = "favorite-credit";
+      imageCredit.href = recipe.savedImageSource;
+      imageCredit.target = "_blank";
+      imageCredit.rel = "noopener noreferrer";
+      imageCredit.textContent = recipe.savedImageCredit;
+      copy.append(imageCredit);
+    }
     const open = document.createElement("button");
     open.type = "button";
     open.className = "favorite-open";
@@ -304,11 +450,32 @@ async function refreshFavorites() {
       const dishImage = document.getElementById("dish-image");
       dishImage.src = recipe.savedImage || chrome.runtime.getURL("assets/pasta.svg");
       dishImage.alt = `Image of ${recipe.dishName}`;
+      dishImage.dataset.source = recipe.savedImage
+        ? recipe.savedImageSource ? "dish" : "selected"
+        : "test";
+      const imageTag = document.querySelector(".image-tag");
+      if (imageTag) {
+        imageTag.textContent = recipe.savedImageSource
+          ? "DISH PHOTO"
+          : recipe.savedImage ? "SAVED IMAGE" : "RECIPE IDEA";
+      }
+      const dishCredit = document.getElementById("image-credit");
+      currentDishImage = recipe.savedImageSource
+        ? {
+            credit: recipe.savedImageCredit || "",
+            sourceUrl: recipe.savedImageSource,
+          }
+        : null;
+      if (dishCredit) {
+        dishCredit.href = recipe.savedImageSource || "";
+        dishCredit.textContent = recipe.savedImageCredit || "";
+        dishCredit.hidden = !recipe.savedImageCredit || !recipe.savedImageSource;
+      }
       currentDishData = recipe;
       updateSaveButtonState();
       showView("recipe");
     });
-    row.append(image, name, open);
+    row.append(image, copy, open);
     list.append(row);
   }
 }

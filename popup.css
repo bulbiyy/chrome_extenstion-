@@ -182,6 +182,21 @@ a {
   font-weight: 800;
   letter-spacing: 1px;
 }
+
+.image-credit {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  max-width: 62%;
+  overflow: hidden;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 90%);
+  color: var(--ink);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
  
 /* Recipe content */
  
@@ -336,6 +351,8 @@ h1 {
 .favorite-item { display:grid; grid-template-columns:58px 1fr 34px; align-items:center; gap:10px; min-height:68px; padding:6px; border:1px solid var(--line); border-radius:12px; background:white; }
 .favorite-item img { width:58px; height:54px; border-radius:8px; object-fit:cover; background:#eee0c9; }
 .favorite-item strong { font-family:Georgia,serif; font-size:13px; }
+.favorite-copy { display:grid; gap:3px; min-width:0; }
+.favorite-credit { overflow:hidden; color:var(--muted); font-size:9px; text-overflow:ellipsis; white-space:nowrap; }
 .favorite-open { width:30px; height:30px; border:0; border-radius:50%; background:#fff0e8; color:var(--accent-dark); font-size:17px; cursor:pointer; }
 .empty-state { padding:22px 10px; color:var(--muted); font-size:12px; text-align:center; }
 .account-profile { display:flex; align-items:center; gap:12px; margin:18px 0; padding:13px; border-radius:12px; background:#f7f2e8; }
