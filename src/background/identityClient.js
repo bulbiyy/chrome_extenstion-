@@ -35,6 +35,8 @@ export function createIdentityClient({
   identityApi = globalThis.chrome?.identity,
   fetchImpl = globalThis.fetch,
 } = {}) {
+  let cachedToken = null;
+
   return {
     async signIn() {
       if (!identityApi || typeof identityApi.getAuthToken !== "function") {
@@ -54,6 +56,7 @@ export function createIdentityClient({
         if (typeof token !== "string" || token === "") {
           return failure("auth_error", "Google did not return an access token.");
         }
+        cachedToken = token;
       } catch (error) {
         if (isUserCancellation(error)) {
           return failure("auth_cancelled", "Google sign-in was canceled.");
@@ -86,6 +89,33 @@ export function createIdentityClient({
           "profile_error",
           "Could not return the Google profile.",
         );
+      }
+    },
+
+    async signOut() {
+      if (!identityApi) {
+        return failure("auth_error", "Google sign-out is unavailable.");
+      }
+
+      try {
+        if (typeof identityApi.clearAllCachedAuthTokens === "function") {
+          await identityApi.clearAllCachedAuthTokens();
+        } else if (
+          cachedToken &&
+          typeof identityApi.removeCachedAuthToken === "function"
+        ) {
+          await identityApi.removeCachedAuthToken({ token: cachedToken });
+        } else {
+          return failure(
+            "auth_error",
+            "Google sign-out is unavailable in this browser.",
+          );
+        }
+
+        cachedToken = null;
+        return { ok: true };
+      } catch {
+        return failure("auth_error", "Could not clear the Google sign-in session.");
       }
     },
   };
