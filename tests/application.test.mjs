@@ -268,7 +268,10 @@ test("shows Google sign-in errors and keeps the sign-in screen available", async
 
   assert.equal(elements.get("auth-view").hidden, false);
   assert.equal(elements.get("google-sign-in").disabled, false);
-  assert.equal(elements.get("auth-error").textContent, "Google sign-in was canceled.");
+  assert.equal(
+    elements.get("auth-error").textContent,
+    "Google sign-in isn't available for your Chrome profile. Please try again, switch to a different profile, or access Cooks as a guest.",
+  );
   assert.equal(elements.get("auth-error").hidden, false);
 });
 

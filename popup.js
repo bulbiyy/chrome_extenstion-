@@ -321,7 +321,8 @@ googleSignInButton?.addEventListener("click", async () => {
     await updateSaveButtonState();
     await refreshFavorites();
   } catch (error) {
-    authError.textContent = error.message || "Google sign-in failed. Please try again.";
+    authError.textContent =
+      "Google sign-in isn't available for your Chrome profile. Please try again, switch to a different profile, or access Cooks as a guest.";
     authError.hidden = false;
   } finally {
     googleSignInButton.disabled = false;
