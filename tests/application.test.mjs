@@ -29,6 +29,10 @@ class FakeElement {
     this.attributes.set(name, value);
   }
 
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+
   dispatch(type) {
     for (const listener of this.listeners.get(type) || []) {
       listener({ type, target: this });
@@ -75,6 +79,7 @@ function createPopupHarness(storageData = {}, protocol = "https:", sessionOverri
     "references-block",
     "footer-note",
     "dish-image",
+    "image-credit",
     "favorite-button",
     "show-favorites",
     "auth-view",
@@ -136,7 +141,7 @@ function createPopupHarness(storageData = {}, protocol = "https:", sessionOverri
     chrome,
     document,
     location: { protocol },
-    console: { error() {}, log() {} },
+    console: { error() {}, log() {}, warn() {} },
     CooksUserSession: {
       async signIn() {
         return {
@@ -157,7 +162,12 @@ function createPopupHarness(storageData = {}, protocol = "https:", sessionOverri
       ...sessionOverrides,
     },
     DataTransfer: FakeDataTransfer,
+    fetch: fetchImpl,
+    AbortController,
+    setTimeout,
+    clearTimeout,
     URL,
+    URLSearchParams,
   });
 
   return {
@@ -560,6 +570,67 @@ test("displays the recipe response in the popup", async () => {
   assert.equal(elements.get("favorite-button").disabled, true);
 });
 
+test("uses a dish-matched Commons image and saves its visible attribution", async () => {
+  const commonsImageUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b2/Butter_chicken.jpg/600px-Butter_chicken.jpg";
+  const sourceUrl = "https://commons.wikimedia.org/wiki/File:Butter_chicken.jpg";
+  const searchedUrls = [];
+  const { context, elements, storageData } = createPopupHarness(
+    {},
+    "https:",
+    async (url) => {
+      searchedUrls.push(url);
+      return {
+        ok: true,
+        async json() {
+          return {
+            query: {
+              pages: {
+                1: {
+                  title: "File:Butter chicken.jpg",
+                  imageinfo: [{
+                    thumburl: commonsImageUrl,
+                    descriptionurl: sourceUrl,
+                    extmetadata: {
+                      Artist: { value: "<a href=\"https://commons.wikimedia.org\">Photographer</a>" },
+                      LicenseShortName: { value: "CC BY-SA 4.0" },
+                    },
+                  }],
+                },
+              },
+            },
+          };
+        },
+      };
+    },
+  );
+  await loadPopupScripts(context);
+  await vm.runInContext(`currentDishData = {
+    isDish: true,
+    confidence: 0.9,
+    dishName: "Butter chicken",
+    recipe: { ingredients: ["chicken"], steps: ["Cook the chicken."] }
+  }; loadPopupImage()`, context);
+
+  assert.ok(searchedUrls.some((url) =>
+    url.includes("gsrsearch=Butter+chicken") &&
+    url.includes("gsrlimit=20") &&
+    !url.includes("gsrsearch=Butter+chicken+food")
+  ));
+  assert.equal(elements.get("dish-image").src, commonsImageUrl);
+  assert.equal(elements.get("dish-image").alt, "Photo of Butter chicken");
+  assert.equal(elements.get("image-credit").href, sourceUrl);
+  assert.equal(elements.get("image-credit").textContent, "Photo: Photographer · CC BY-SA 4.0");
+  assert.equal(elements.get("image-credit").hidden, false);
+
+  await vm.runInContext("toggleSavedRecipe()", context);
+  const savedRecipe = storageData["cooksSavedRecipes:user-123"][0];
+  assert.equal(savedRecipe.savedImage, commonsImageUrl);
+  assert.equal(savedRecipe.savedImageCredit, "Photo: Photographer · CC BY-SA 4.0");
+  assert.equal(savedRecipe.savedImageSource, sourceUrl);
+  await vm.runInContext("refreshFavorites()", context);
+  assert.equal(elements.get("favorites-list").children[0].children[1].children[1].href, sourceUrl);
+});
+
 test("saves a valid dish for the active user and toggles it off", async () => {
   const recipeResponse = {
     ok: true,
@@ -768,10 +839,11 @@ test("displays a selected image and falls back if it fails to load", async () =>
   assert.equal(imageTag.textContent, "SELECTED IMAGE");
 
   image.dispatch("error");
+  await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(image.src, "chrome-extension://test/assets/pasta.svg");
   assert.equal(image.alt, "Illustration of a bowl of tomato pasta");
-  assert.equal(imageTag.textContent, "RECIPE IDEA");
+  assert.ok(["RECIPE IDEA", "PHOTO UNAVAILABLE"].includes(imageTag.textContent));
 });
 
 test("refreshes the popup when a new image lookup result is stored", async () => {

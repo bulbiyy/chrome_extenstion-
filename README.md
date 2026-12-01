@@ -59,6 +59,11 @@ under a user-specific `cooksSavedRecipes:<userId>` key. Saved entries include
 the dish result, its displayed image, and a `savedAt` timestamp. The Favorites
 view shows a thumbnail and dish name; its arrow opens the saved recipe details.
 Recipes remain on this device and are not synchronized to a server.
+When no webpage image was selected, the popup searches Wikimedia Commons using
+the dish name and displays an available matching photo with its creator/license
+credit. Newly saved favorites retain that photo and its credit. If the search
+fails or finds no suitable image, the bundled illustration remains as a
+fallback. The dish name is sent to Wikimedia Commons as the search query.
 
 Sign in with the Google account button in the popup. The service worker uses
 `chrome.identity.getAuthToken()` and Google's user-info endpoint to obtain a
