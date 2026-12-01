@@ -16,7 +16,8 @@
     "tabs",
     "storage",
     "contextMenus",
-    "scripting"
+    "scripting",
+    "identity"
   ],
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",

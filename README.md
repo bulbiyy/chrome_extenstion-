@@ -60,15 +60,19 @@ the dish result, its displayed image, and a `savedAt` timestamp. The Favorites
 view shows a thumbnail and dish name; its arrow opens the saved recipe details.
 Recipes remain on this device and are not synchronized to a server.
 
-On first use, create a local account with an email, username, and password.
-The account page supports changing the password, switching accounts, signing
-out, and deleting the account and its saved recipes. Passwords are stored as
-salted PBKDF2 hashes in `chrome.storage.local`; an active session persists on
-this device so reopening the extension does not require another sign-in. This
-local account flow does not verify email addresses or authenticate against a
-server. `CooksUserSession.signIn(profile)`,
-`CooksUserSession.getCurrentUser()`, and `CooksUserSession.signOut()` manage the
-active profile and transient selection data.
+Sign in with the Google account button in the popup. The service worker uses
+`chrome.identity.getAuthToken()` and Google's user-info endpoint to obtain a
+validated profile; no Google password is handled or stored by Cooks. The
+manifest OAuth client ID must be configured for this Chrome extension's ID in
+Google Cloud Console. The active Google profile is stored locally so the
+session persists when the popup is reopened. Signing out clears the local
+session and the extension's cached Google tokens. Recipe favorites remain on
+this device and are scoped to the Google user ID.
+
+The popup sends sign-in, current-user, and sign-out requests to the service
+worker through `CooksUserSession`. The background validates the Google profile
+before persisting it and returns structured authentication errors to the
+popup.
 
 Successful text and image lookups are cached locally for 24 hours. Cache
 entries are validated for age and recipe response shape before use; expired or
