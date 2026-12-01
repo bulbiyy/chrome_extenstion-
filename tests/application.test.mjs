@@ -60,11 +60,7 @@ class FakeDataTransfer {
   }
 }
 
-function createPopupHarness(
-  storageData = {},
-  protocol = "https:",
-  fetchImpl = async () => ({ ok: true, async json() { return {}; } }),
-) {
+function createPopupHarness(storageData = {}, protocol = "https:", sessionOverrides = {}) {
   const ids = [
     "dish-name",
     "recipe-status",
@@ -86,9 +82,19 @@ function createPopupHarness(
     "image-credit",
     "favorite-button",
     "show-favorites",
+    "auth-view",
+    "google-sign-in",
+    "continue-as-guest",
+    "auth-error",
     "favorites-view",
     "recipe-view",
     "account-view",
+    "account-username",
+    "account-email",
+    "account-error",
+    "account-button",
+    "sign-out",
+    "favorites-account-button",
     "favorites-count",
     "favorites-list",
     "favorites-empty",
@@ -100,6 +106,9 @@ function createPopupHarness(
   const elements = new Map(ids.map((id) => [id, new FakeElement(id)]));
   elements.get("dish-name").textContent = "Creamy Tomato Pasta";
   elements.get("recipe-status").hidden = true;
+  for (const id of ["auth-view", "favorites-view", "recipe-view", "account-view"]) {
+    elements.get(id).hidden = true;
+  }
   const imageTag = new FakeElement("image-tag");
   const storageChangeListeners = [];
   const document = {
@@ -134,9 +143,23 @@ function createPopupHarness(
     location: { protocol },
     console: { error() {}, log() {}, warn() {} },
     CooksUserSession: {
+      async signIn() {
+        return {
+          provider: "google",
+          userId: "user-123",
+          email: "person@example.com",
+          name: "Example Person",
+          picture: null,
+        };
+      },
       async getCurrentUser() {
         return "user-123";
       },
+      async getCurrentProfile() {
+        return null;
+      },
+      async signOut() {},
+      ...sessionOverrides,
     },
     DataTransfer: FakeDataTransfer,
     fetch: fetchImpl,
@@ -166,6 +189,120 @@ async function loadPopupScripts(context) {
   }
 }
 
+test("provides Google-only sign-in and connects it to the account UI", async () => {
+  const profile = {
+    provider: "google",
+    userId: "google-user-123",
+    email: "person@example.com",
+    name: "Example Person",
+    picture: null,
+  };
+  let signInCalls = 0;
+  const { context, elements } = createPopupHarness({}, "https:", {
+    async signIn() {
+      signInCalls += 1;
+      return profile;
+    },
+    async getCurrentUser() {
+      return profile.userId;
+    },
+  });
+  const html = await readProjectFile("popup.html");
+  await loadPopupScripts(context);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.match(html, /id="google-sign-in"/);
+  assert.match(html, /id="continue-as-guest"/);
+  assert.doesNotMatch(html, /id="switch-account"/);
+  assert.doesNotMatch(html, /id="auth-password"|id="auth-form"|id="auth-mode-toggle"/);
+  await elements.get("google-sign-in").listeners.get("click")[0]();
+
+  assert.equal(signInCalls, 1);
+  assert.equal(elements.get("auth-view").hidden, true);
+  assert.equal(elements.get("recipe-view").hidden, false);
+  assert.equal(elements.get("account-username").textContent, "Example Person");
+  assert.equal(elements.get("account-email").textContent, "person@example.com");
+});
+
+test("continues as a guest without saving favorites and offers sign-in from the account icon", async () => {
+  const { context, elements, storageData } = createPopupHarness({
+    recipeResponse: {
+      ok: true,
+      data: {
+        isDish: true,
+        confidence: 0.94,
+        dishName: "Pad Thai",
+        recipe: {
+          ingredients: ["200 g rice noodles"],
+          steps: ["Cook the noodles."],
+        },
+      },
+    },
+  });
+  await loadPopupScripts(context);
+  await new Promise((resolve) => setImmediate(resolve));
+  await vm.runInContext("loadRecipeResponse()", context);
+
+  await elements.get("continue-as-guest").listeners.get("click")[0]();
+  assert.equal(elements.get("auth-view").hidden, true);
+  assert.equal(elements.get("recipe-view").hidden, false);
+  assert.equal(elements.get("favorite-button").hidden, true);
+  assert.equal(elements.get("show-favorites").hidden, true);
+
+  await vm.runInContext("toggleSavedRecipe()", context);
+  assert.equal(Object.keys(storageData).some((key) => key.startsWith("cooksSavedRecipes:")), false);
+
+  elements.get("account-button").dispatch("click");
+  assert.equal(elements.get("auth-view").hidden, false);
+  assert.equal(elements.get("recipe-view").hidden, true);
+
+  await elements.get("google-sign-in").listeners.get("click")[0]();
+  assert.equal(elements.get("auth-view").hidden, true);
+  assert.equal(elements.get("recipe-view").hidden, false);
+  assert.equal(elements.get("favorite-button").hidden, false);
+  assert.equal(elements.get("show-favorites").hidden, false);
+});
+
+test("shows Google sign-in errors and keeps the sign-in screen available", async () => {
+  const { context, elements } = createPopupHarness({}, "https:", {
+    async signIn() {
+      const error = new Error("Google sign-in was canceled.");
+      error.code = "auth_cancelled";
+      throw error;
+    },
+  });
+  await loadPopupScripts(context);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  await elements.get("google-sign-in").listeners.get("click")[0]();
+
+  assert.equal(elements.get("auth-view").hidden, false);
+  assert.equal(elements.get("google-sign-in").disabled, false);
+  assert.equal(
+    elements.get("auth-error").textContent,
+    "Google sign-in isn't available for your Chrome profile. Please try again, switch to a different profile, or access Cooks as a guest.",
+  );
+  assert.equal(elements.get("auth-error").hidden, false);
+});
+
+test("shows the Google account sign-out action", async () => {
+  let signOutCalls = 0;
+  const { context, elements } = createPopupHarness({}, "https:", {
+    async signOut() {
+      signOutCalls += 1;
+    },
+  });
+  await loadPopupScripts(context);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  await elements.get("sign-out").listeners.get("click")[0]();
+
+  assert.equal(signOutCalls, 1);
+  assert.equal(elements.get("auth-view").hidden, false);
+  assert.equal(elements.get("recipe-view").hidden, true);
+  assert.doesNotMatch(await readProjectFile("popup.html"), /id="switch-account"/);
+});
+
 function createChromeEvent() {
   const listeners = [];
   return {
@@ -179,6 +316,228 @@ function createChromeEvent() {
     },
   };
 }
+
+test("connects Google identity to the persisted user session", async () => {
+  const onMessage = createChromeEvent();
+  let persistedProfile;
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    identityClient: {
+      async signIn() {
+        return {
+          ok: true,
+          data: {
+            id: "google-user-123",
+            email: "person@example.com",
+            name: "Example Person",
+            picture: "https://example.test/avatar.jpg",
+          },
+        };
+      },
+    },
+    userSession: {
+      async signIn(profile) {
+        persistedProfile = profile;
+        return profile;
+      },
+    },
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  let response;
+
+  onMessage.dispatch(
+    { type: "COOKS_SIGN_IN" },
+    { id: "test-extension" },
+    (value) => { response = value; },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const expectedProfile = {
+    provider: "google",
+    userId: "google-user-123",
+    email: "person@example.com",
+    name: "Example Person",
+    picture: "https://example.test/avatar.jpg",
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(persistedProfile)), expectedProfile);
+  assert.deepEqual(JSON.parse(JSON.stringify(response)), {
+    type: "COOKS_USER_SESSION_RESULT",
+    payload: { profile: expectedProfile, userId: "google-user-123" },
+  });
+});
+
+test("returns Google authentication errors to the popup", async () => {
+  const onMessage = createChromeEvent();
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console: { error() {} },
+    URL,
+    identityClient: {
+      async signIn() {
+        return {
+          ok: false,
+          error: {
+            code: "auth_cancelled",
+            message: "Google sign-in was canceled.",
+          },
+        };
+      },
+    },
+    userSession: {
+      async signIn() {
+        assert.fail("A failed Google sign-in must not create a session.");
+      },
+    },
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  let response;
+
+  onMessage.dispatch(
+    { type: "COOKS_SIGN_IN" },
+    { id: "test-extension" },
+    (value) => { response = value; },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(JSON.parse(JSON.stringify(response)), {
+    type: "COOKS_USER_SESSION_RESULT",
+    error: {
+      code: "auth_cancelled",
+      message: "Google sign-in was canceled.",
+    },
+  });
+});
+
+test("signs out locally and clears cached Google tokens", async () => {
+  const onMessage = createChromeEvent();
+  let sessionSignOuts = 0;
+  let googleSignOuts = 0;
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    identityClient: {
+      async signOut() {
+        googleSignOuts += 1;
+        return { ok: true };
+      },
+    },
+    userSession: {
+      async signOut() {
+        sessionSignOuts += 1;
+      },
+    },
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  let response;
+
+  onMessage.dispatch(
+    { type: "COOKS_SIGN_OUT" },
+    { id: "test-extension" },
+    (value) => { response = value; },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(sessionSignOuts, 1);
+  assert.equal(googleSignOuts, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(response)), {
+    type: "COOKS_USER_SESSION_RESULT",
+    payload: {},
+  });
+});
+
+test("returns the persisted Google profile to the popup", async () => {
+  const onMessage = createChromeEvent();
+  const profile = {
+    provider: "google",
+    userId: "google-user-123",
+    email: "person@example.com",
+    name: "Example Person",
+    picture: null,
+  };
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    userSession: {
+      async getCurrentProfile() {
+        return profile;
+      },
+    },
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  let response;
+
+  onMessage.dispatch(
+    { type: "COOKS_GET_CURRENT_USER" },
+    { id: "test-extension" },
+    (value) => { response = value; },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(JSON.parse(JSON.stringify(response)), {
+    type: "COOKS_USER_SESSION_RESULT",
+    payload: { userId: profile.userId, profile },
+  });
+});
 
 test("displays the recipe response in the popup", async () => {
   const recipeResponse = {
@@ -208,7 +567,7 @@ test("displays the recipe response in the popup", async () => {
     ["Soak the noodles.", "Stir-fry and serve."],
   );
   assert.equal(elements.get("recipe-status").hidden, true);
-  assert.equal(elements.get("favorite-button").disabled, false);
+  assert.equal(elements.get("favorite-button").disabled, true);
 });
 
 test("uses a dish-matched Commons image and saves its visible attribution", async () => {
@@ -286,7 +645,16 @@ test("saves a valid dish for the active user and toggles it off", async () => {
       },
     },
   };
-  const { context, elements, storageData } = createPopupHarness({ recipeResponse });
+  const { context, elements, storageData } = createPopupHarness({ recipeResponse }, "https:", {
+    async getCurrentProfile() {
+      return {
+        provider: "google",
+        userId: "user-123",
+        email: "person@example.com",
+        name: "Example Person",
+      };
+    },
+  });
   await loadPopupScripts(context);
   await vm.runInContext("loadRecipeResponse()", context);
 
@@ -324,8 +692,18 @@ test("saves a valid dish for the active user and toggles it off", async () => {
 });
 
 test("the preview heart saves the displayed recipe and Favorites opens the saved list", async () => {
-  const { context, elements, storageData } = createPopupHarness({}, "chrome-extension:");
+  const { context, elements, storageData } = createPopupHarness({}, "chrome-extension:", {
+    async getCurrentProfile() {
+      return {
+        provider: "google",
+        userId: "user-123",
+        email: "person@example.com",
+        name: "Example Person",
+      };
+    },
+  });
   await loadPopupScripts(context);
+  await new Promise((resolve) => setImmediate(resolve));
   await vm.runInContext("updateSaveButtonState()", context);
 
   assert.equal(elements.get("favorite-button").disabled, false);
@@ -537,6 +915,8 @@ test("exposes an accessible favorite control and core recipe UI", async () => {
   assert.match(button, /aria-label="Add recipe to favorites"/);
   assert.match(button, /aria-pressed="false"/);
   assert.match(html, /id="show-favorites"[^>]*>\s*Favorites/);
+  assert.match(html, /id="continue-as-guest"/);
+  assert.doesNotMatch(html, /id="switch-account"/);
 
   for (const id of [
     "dish-name",
@@ -794,6 +1174,79 @@ test("fetches and caches a fresh result when the active user's cache misses", as
   assert.deepEqual(JSON.parse(JSON.stringify(response.payload)), freshResponse);
 });
 
+test("does not persist recipe cache entries for guest lookups", async () => {
+  const onMessage = createChromeEvent();
+  const freshResponse = {
+    ok: true,
+    data: {
+      isDish: false,
+      confidence: 0.2,
+      dishCount: 0,
+      dishName: null,
+      language: "en",
+      recipe: null,
+    },
+  };
+  const storageData = {};
+  let geminiCalls = 0;
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    storage: {
+      local: {
+        async set(values) {
+          Object.assign(storageData, values);
+        },
+      },
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    userSession: {
+      async getCurrentUser() {
+        return "anonymous";
+      },
+    },
+    recipeCache: {
+      async get() {
+        assert.fail("Guest lookups should bypass the persistent recipe cache.");
+      },
+      async set() {
+        assert.fail("Guest lookups should not write to the persistent recipe cache.");
+      },
+    },
+    geminiClientReady: Promise.resolve(async () => {
+      geminiCalls += 1;
+      return freshResponse;
+    }),
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  let response;
+
+  onMessage.dispatch(
+    { type: "IDENTIFY_DISH_FROM_TEXT", payload: { text: "not a dish" } },
+    { id: "test-extension", tab: { id: 7 } },
+    (value) => { response = value; },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(geminiCalls, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(response.payload)), freshResponse);
+  assert.deepEqual(JSON.parse(JSON.stringify(storageData.recipeResponse)), freshResponse);
+});
+
 test("does not use a cached image result without image permission", async () => {
   const onMessage = createChromeEvent();
   const storageData = {};
@@ -913,6 +1366,163 @@ test("uses the active highlighted text for an in-page lookup request", async () 
   });
   assert.equal(card.openOptions.title, "Pad Thai");
   assert.equal(card.updatedData.dishName, "Pad Thai");
+});
+
+test("in-page recipe cards have one wired favorite control", async () => {
+  const source = await readProjectFile("shadow-card.js");
+  assert.match(source, /id="favorite-button"/);
+  assert.match(source, /addEventListener\("click", toggleFavorite\)/);
+  assert.doesNotMatch(source, /id="save-button"|class="icon-button save-button"/);
+});
+
+test("page recipe cards can query and toggle the signed-in user's favorites", async () => {
+  const onMessage = createChromeEvent();
+  const storageData = {};
+  const profile = {
+    provider: "google",
+    userId: "google-user-123",
+    email: "person@example.com",
+    name: "Example Person",
+  };
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    storage: {
+      local: {
+        async get(key) {
+          return { [key]: storageData[key] };
+        },
+        async set(values) {
+          Object.assign(storageData, values);
+        },
+      },
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    userSession: {
+      async getCurrentProfile() {
+        return profile;
+      },
+    },
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  const dishData = {
+    isDish: true,
+    confidence: 0.94,
+    dishName: "Pad Thai",
+    recipe: {
+      ingredients: ["200 g rice noodles"],
+      steps: ["Cook the noodles."],
+    },
+  };
+  const send = (type) => new Promise((resolve) => {
+    onMessage.dispatch(
+      { type, payload: { dishData, imageUrl: "https://example.test/pad-thai.jpg" } },
+      { id: "test-extension", tab: { id: 7 } },
+      resolve,
+    );
+  });
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await send("COOKS_GET_FAVORITE_STATE"))),
+    {
+      type: "COOKS_FAVORITE_RESULT",
+      payload: { authenticated: true, isFavorite: false },
+    },
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await send("COOKS_TOGGLE_FAVORITE"))),
+    {
+      type: "COOKS_FAVORITE_RESULT",
+      payload: { authenticated: true, isFavorite: true },
+    },
+  );
+  const savedRecipes = storageData["cooksSavedRecipes:google-user-123"];
+  assert.equal(savedRecipes.length, 1);
+  assert.equal(savedRecipes[0].savedImage, "https://example.test/pad-thai.jpg");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await send("COOKS_GET_FAVORITE_STATE"))),
+    {
+      type: "COOKS_FAVORITE_RESULT",
+      payload: { authenticated: true, isFavorite: true },
+    },
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await send("COOKS_TOGGLE_FAVORITE"))),
+    {
+      type: "COOKS_FAVORITE_RESULT",
+      payload: { authenticated: true, isFavorite: false },
+    },
+  );
+  assert.equal(storageData["cooksSavedRecipes:google-user-123"].length, 0);
+});
+
+test("page recipe cards do not save favorites for guests", async () => {
+  const onMessage = createChromeEvent();
+  const chrome = {
+    runtime: {
+      id: "test-extension",
+      onInstalled: createChromeEvent(),
+      onMessage,
+    },
+    storage: {
+      local: {
+        async get() {
+          assert.fail("Guest favorite actions must not read saved recipes.");
+        },
+        async set() {
+          assert.fail("Guest favorite actions must not save recipes.");
+        },
+      },
+    },
+    contextMenus: {
+      onClicked: createChromeEvent(),
+      removeAll(callback) { callback(); },
+      create() {},
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    console,
+    URL,
+    userSession: {
+      async getCurrentProfile() {
+        return null;
+      },
+    },
+  });
+  vm.runInContext(await readProjectFile("background.js"), context, {
+    filename: "background.js",
+  });
+  const dishData = {
+    isDish: true,
+    confidence: 0.94,
+    dishName: "Pad Thai",
+    recipe: { ingredients: ["noodles"], steps: ["Cook the noodles."] },
+  };
+  const response = await new Promise((resolve) => {
+    onMessage.dispatch(
+      { type: "COOKS_TOGGLE_FAVORITE", payload: { dishData } },
+      { id: "test-extension", tab: { id: 7 } },
+      resolve,
+    );
+  });
+
+  assert.equal(response.type, "COOKS_FAVORITE_RESULT");
+  assert.equal(response.error.code, "auth_required");
 });
 
 test("shows a structured generic error when the service worker disconnects", async () => {

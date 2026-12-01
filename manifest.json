@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApmCTOFKs8TheNLl+9GMEKyb3Jd7/Iy6MMn0nXQ4uFc4U1fyIiB1JgnqJ5IqhJgJJt1PYkmr68Tg44s25xjOBllPTRYF6IyfVLcimHlfGdvrx/TJ8C7/dFJPD0TItCteMtUHTV6R1mfroP0Kmycen1Ebc3htk7yFaqq6JFu+S0LnH+7Cg5hBkzopT0xBBDzQ9Kpp4RmOAOlAEyzE8ta0goY+5q9tmQaKqc+kIebc9TTv+t2ZCQb1ZW6G3kEw01ibTHaZQ6b2oaBns/5iOWiK0ENL6XAXdIJjrW05L1mrXVl08nWw8FyubYkSgw/QniOq8b6m5Qku+38oxfbzQI0myVQIDAQAB",
   "name": "Cooks",
   "version": "1.0.0",
   "icons": {
@@ -16,7 +17,8 @@
     "tabs",
     "storage",
     "contextMenus",
-    "scripting"
+    "scripting",
+    "identity"
   ],
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",
@@ -28,7 +30,7 @@
     "http://*/*"
   ],
   "oauth2": {
-    "client_id": "10046578307-01qocac83k8ecfuosknsa1ft04tj5s6v.apps.googleusercontent.com",
+    "client_id": "10046578307-vht90im8cjmru9eno9tg970rp0b0ohsu.apps.googleusercontent.com",
     "scopes": [
       "openid",
       "email",

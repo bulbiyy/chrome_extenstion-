@@ -5,6 +5,7 @@ import { createIdentityClient } from "../src/background/identityClient.js";
 function makeIdentityApi(tokenResult = { token: "test-access-token" }) {
   return {
     getAuthToken: async () => tokenResult,
+    clearAllCachedAuthTokens: async () => {},
   };
 }
 
@@ -151,4 +152,38 @@ test("reports when the identity API is unavailable", async () => {
   });
 
   assert.equal((await client.signIn()).error.code, "auth_error");
+});
+
+test("clears cached Google tokens when signing out", async () => {
+  let clearCalls = 0;
+  const client = createIdentityClient({
+    identityApi: {
+      getAuthToken: async () => ({ token: "test-access-token" }),
+      async clearAllCachedAuthTokens() {
+        clearCalls += 1;
+      },
+    },
+  });
+
+  assert.deepEqual(await client.signOut(), { ok: true });
+  assert.equal(clearCalls, 1);
+});
+
+test("reports when Google token cleanup fails during sign-out", async () => {
+  const client = createIdentityClient({
+    identityApi: {
+      getAuthToken: async () => ({ token: "test-access-token" }),
+      async clearAllCachedAuthTokens() {
+        throw new Error("Identity service unavailable.");
+      },
+    },
+  });
+
+  assert.deepEqual(await client.signOut(), {
+    ok: false,
+    error: {
+      code: "auth_error",
+      message: "Could not clear the Google sign-in session.",
+    },
+  });
 });

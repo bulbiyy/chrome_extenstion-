@@ -5,6 +5,80 @@ function lookupError(code, message) {
   return { ok: false, error: { code, message } };
 }
 
+function isValidFavoriteDish(data) {
+  return Boolean(
+    data?.isDish === true &&
+    typeof data.dishName === "string" &&
+    data.dishName.trim() &&
+    Number.isFinite(data.confidence) &&
+    data.confidence >= 0.75 &&
+    data.confidence <= 1 &&
+    Array.isArray(data.recipe?.ingredients) &&
+    data.recipe.ingredients.length > 0 &&
+    data.recipe.ingredients.every((item) => typeof item === "string" && item.trim()) &&
+    Array.isArray(data.recipe?.steps) &&
+    data.recipe.steps.length > 0 &&
+    data.recipe.steps.every((step) => typeof step === "string" && step.trim())
+  );
+}
+
+function isSameFavoriteRecipe(savedRecipe, dishData) {
+  return typeof savedRecipe?.dishName === "string" &&
+    savedRecipe.dishName.trim().toLocaleLowerCase() ===
+      dishData.dishName.trim().toLocaleLowerCase() &&
+    Array.isArray(savedRecipe.recipe?.steps) &&
+    savedRecipe.recipe.steps.join("").length === dishData.recipe.steps.join("").length;
+}
+
+async function handleFavoriteMessage(message) {
+  const session = globalThis.userSession;
+  if (!session || typeof session.getCurrentProfile !== "function") {
+    throw Object.assign(new Error("The user session service is unavailable."), {
+      code: "session_error",
+    });
+  }
+
+  const profile = await session.getCurrentProfile();
+  if (!profile) {
+    if (message.type === "COOKS_GET_FAVORITE_STATE") {
+      return { authenticated: false, isFavorite: false };
+    }
+    throw Object.assign(new Error("Sign in with Google to save favorites."), {
+      code: "auth_required",
+    });
+  }
+
+  const dishData = message.payload?.dishData;
+  if (!isValidFavoriteDish(dishData)) {
+    throw Object.assign(new Error("Only a valid recipe can be added to favorites."), {
+      code: "bad_input",
+    });
+  }
+
+  const storageKey = `cooksSavedRecipes:${encodeURIComponent(profile.userId)}`;
+  const stored = await chrome.storage.local.get(storageKey);
+  const savedRecipes = Array.isArray(stored[storageKey]) ? stored[storageKey] : [];
+  const existingRecipe = savedRecipes.find((recipe) =>
+    isSameFavoriteRecipe(recipe, dishData)
+  );
+
+  if (message.type === "COOKS_GET_FAVORITE_STATE") {
+    return { authenticated: true, isFavorite: Boolean(existingRecipe) };
+  }
+
+  const updatedRecipes = existingRecipe
+    ? savedRecipes.filter((recipe) => !isSameFavoriteRecipe(recipe, dishData))
+    : [...savedRecipes, {
+        ...dishData,
+        savedImage: typeof message.payload?.imageUrl === "string"
+          ? message.payload.imageUrl
+          : "",
+        savedAt: new Date().toISOString(),
+      }];
+  await chrome.storage.local.set({ [storageKey]: updatedRecipes });
+  return { authenticated: true, isFavorite: !existingRecipe };
+}
+
 async function getRecipeCacheScope() {
   const cache = globalThis.recipeCache;
   if (!cache) return null;
@@ -18,7 +92,9 @@ async function getRecipeCacheScope() {
   if (typeof userId !== "string" || !userId.trim()) {
     throw new Error("The current user could not be determined for recipe caching.");
   }
-  return { cache, userId: userId.trim() };
+  const normalizedUserId = userId.trim();
+  if (normalizedUserId === "anonymous") return null;
+  return { cache, userId: normalizedUserId };
 }
 
 async function readCachedRecipe(scope, request) {
@@ -305,6 +381,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (
+    message?.type === "COOKS_GET_FAVORITE_STATE" ||
+    message?.type === "COOKS_TOGGLE_FAVORITE"
+  ) {
+    if (!sender.tab) {
+      sendResponse({
+        type: "COOKS_FAVORITE_RESULT",
+        error: { code: "forbidden", message: "Favorite actions are only available from a page recipe card." },
+      });
+      return;
+    }
+
+    handleFavoriteMessage(message).then((payload) => {
+      sendResponse({ type: "COOKS_FAVORITE_RESULT", payload });
+    }).catch((error) => {
+      if (error.code !== "auth_required") {
+        console.error("Could not complete the recipe favorite action:", error);
+      }
+      sendResponse({
+        type: "COOKS_FAVORITE_RESULT",
+        error: {
+          code: error.code || "favorite_error",
+          message: error.message || "Could not update recipe favorites.",
+        },
+      });
+    });
+    return true;
+  }
+
+  if (
     message?.type === "COOKS_SIGN_IN" ||
     message?.type === "COOKS_GET_CURRENT_USER" ||
     message?.type === "COOKS_SIGN_OUT"
@@ -326,15 +431,59 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
-    let operation;
-    if (message.type === "COOKS_SIGN_IN") {
-      operation = session.signIn(message.payload?.profile)
-        .then((profile) => ({ profile }));
-    } else if (message.type === "COOKS_GET_CURRENT_USER") {
-      operation = session.getCurrentUser().then((userId) => ({ userId }));
-    } else {
-      operation = session.signOut().then(() => ({}));
-    }
+    const identityClient = globalThis.identityClient;
+    const operation = (async () => {
+      if (message.type === "COOKS_SIGN_IN") {
+        if (!identityClient || typeof identityClient.signIn !== "function") {
+          throw Object.assign(new Error("Google sign-in is unavailable."), {
+            code: "auth_error",
+          });
+        }
+
+        const identityResult = await identityClient.signIn();
+        if (!identityResult?.ok) {
+          throw Object.assign(
+            new Error(identityResult?.error?.message || "Google sign-in failed."),
+            { code: identityResult?.error?.code || "auth_error" },
+          );
+        }
+
+        const googleProfile = identityResult.data;
+        const profile = await session.signIn({
+          provider: "google",
+          userId: googleProfile.id,
+          email: googleProfile.email,
+          name: googleProfile.name,
+          picture: googleProfile.picture,
+        });
+        return { profile, userId: profile.userId };
+      }
+
+      if (message.type === "COOKS_GET_CURRENT_USER") {
+        const profile = await session.getCurrentProfile();
+        return {
+          userId: profile?.userId || "anonymous",
+          profile,
+        };
+      }
+
+      await session.signOut();
+      if (!identityClient || typeof identityClient.signOut !== "function") {
+        throw Object.assign(
+          new Error("The local session ended, but Google sign-out is unavailable."),
+          { code: "auth_error" },
+        );
+      }
+
+      const signOutResult = await identityClient.signOut();
+      if (!signOutResult?.ok) {
+        throw Object.assign(
+          new Error(signOutResult?.error?.message || "Could not clear the Google sign-in session."),
+          { code: signOutResult?.error?.code || "auth_error" },
+        );
+      }
+      return {};
+    })();
 
     operation.then((payload) => {
       sendResponse({ type: "COOKS_USER_SESSION_RESULT", payload });
@@ -342,7 +491,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       console.error("Could not complete the user session request:", error);
       sendResponse({
         type: "COOKS_USER_SESSION_RESULT",
-        error: { message: error.message || "The user session request failed." }
+        error: {
+          code: error.code || "session_error",
+          message: error.message || "The user session request failed.",
+        }
       });
     });
     return true;

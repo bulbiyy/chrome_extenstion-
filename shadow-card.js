@@ -6,6 +6,7 @@
   const TEST_IMAGE = "assets/pasta.svg";
   let host = null;
   let shadow = null;
+  let currentDishData = null;
  
   // In-page recipe card markup
   const CARD_HTML = `
@@ -15,10 +16,8 @@
           <span class="brand-mark" aria-hidden="true">c.</span>
           <span class="brand-name">Cooks</span>
           <div class="header-actions">
-            <button class="icon-button like-button" id="like-button" type="button"
-              aria-label="Like this recipe" aria-pressed="false" title="Like recipe">♡</button>
-            <button class="icon-button save-button" id="save-button" type="button"
-              aria-label="Save this recipe for later" aria-pressed="false" title="Save recipe">♧</button>
+            <button class="icon-button like-button" id="favorite-button" type="button"
+              aria-label="Add recipe to favorites" aria-pressed="false" title="Add to favorites" disabled>♡</button>
           </div>
         </div>
         <div class="hero-wrap">
@@ -29,6 +28,7 @@
           <p class="eyebrow" id="recipe-category"></p>
           <h1 id="dish-name"></h1>
           <p class="recipe-status" id="recipe-status" role="status" aria-live="polite" hidden></p>
+          <p class="save-status" id="favorite-status" role="status" aria-live="polite" hidden></p>
           <p class="description" id="dish-description"></p>
           <div class="meta-row" id="recipe-details" aria-label="Recipe details">
             <span><span aria-hidden="true">◷</span> <strong id="cook-time"></strong></span>
@@ -84,17 +84,130 @@
  
     document.documentElement.append(host);
  
-    if (data) CooksRender.renderRecipe(data, shadow); 
+    currentDishData = data?.isDish === true ? data : null;
+    shadow.getElementById("favorite-button")?.addEventListener("click", toggleFavorite);
+    if (data) CooksRender.renderRecipe(data, shadow);
     if (options.title) CooksRender.setText("dish-name", options.title, "", shadow);
     if (options.loading) CooksRender.setLoading(true, shadow, options.status);
     else setStatus(options.status);
     setImage(shadow, options.imageUrl, options.imageLabel);
+    updateFavoriteButtonState();
     enableDismiss();
   }
  
   // Update the open card
   function updateCard(data) {
-    if (host && shadow) CooksRender.renderRecipe(data, shadow);
+    if (host && shadow) {
+      currentDishData = data?.isDish === true ? data : null;
+      CooksRender.renderRecipe(data, shadow);
+      updateFavoriteButtonState();
+    }
+  }
+
+  function isValidDishData(data) {
+    return Boolean(
+      data?.isDish === true &&
+      typeof data.dishName === "string" &&
+      data.dishName.trim() &&
+      Number.isFinite(data.confidence) &&
+      data.confidence >= 0.75 &&
+      data.confidence <= 1 &&
+      Array.isArray(data.recipe?.ingredients) &&
+      data.recipe.ingredients.length > 0 &&
+      data.recipe.ingredients.every((item) => typeof item === "string" && item.trim()) &&
+      Array.isArray(data.recipe?.steps) &&
+      data.recipe.steps.length > 0 &&
+      data.recipe.steps.every((step) => typeof step === "string" && step.trim())
+    );
+  }
+
+  function setFavoriteState(isFavorite) {
+    const button = shadow?.getElementById("favorite-button");
+    if (!button) return;
+    button.setAttribute("aria-pressed", String(isFavorite));
+    button.textContent = isFavorite ? "♥" : "♡";
+    button.setAttribute(
+      "aria-label",
+      isFavorite ? "Remove recipe from favorites" : "Add recipe to favorites",
+    );
+    button.title = isFavorite ? "Remove from favorites" : "Add to favorites";
+  }
+
+  function setFavoriteStatus(message) {
+    const status = shadow?.getElementById("favorite-status");
+    if (!status) return;
+    status.textContent = message || "";
+    status.hidden = !message;
+  }
+
+  async function updateFavoriteButtonState() {
+    const root = shadow;
+    const dishData = currentDishData;
+    const button = root?.getElementById("favorite-button");
+    if (!button) return;
+    button.disabled = !isValidDishData(dishData);
+    setFavoriteState(false);
+    if (button.disabled) return;
+
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: "COOKS_GET_FAVORITE_STATE",
+        payload: { dishData },
+      });
+      if (shadow !== root || currentDishData !== dishData) return;
+      if (response?.type !== "COOKS_FAVORITE_RESULT" || response.error) {
+        return;
+      }
+      if (response.payload?.authenticated) {
+        setFavoriteState(response.payload.isFavorite === true);
+      } else {
+        button.title = "Sign in with Google to save favorites";
+      }
+    } catch (error) {
+      console.error("Could not load the recipe favorite state:", error);
+    }
+  }
+
+  async function toggleFavorite() {
+    const root = shadow;
+    const dishData = currentDishData;
+    const button = root?.getElementById("favorite-button");
+    if (!button || !isValidDishData(dishData)) return;
+
+    button.disabled = true;
+    setFavoriteStatus("");
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: "COOKS_TOGGLE_FAVORITE",
+        payload: {
+          dishData,
+          imageUrl: root.getElementById("dish-image")?.src || "",
+        },
+      });
+      if (shadow !== root || currentDishData !== dishData) return;
+      if (response?.type !== "COOKS_FAVORITE_RESULT") {
+        throw new Error("Could not update this recipe's favorites.");
+      }
+      if (response.error) {
+        if (response.error.code === "auth_required") {
+          setFavoriteStatus("Sign in with Google from the extension popup to save favorites.");
+          return;
+        }
+        throw new Error(response.error.message || "Could not update this recipe's favorites.");
+      }
+
+      setFavoriteState(response.payload?.isFavorite === true);
+      setFavoriteStatus(response.payload?.isFavorite
+        ? "Recipe added to your favorites."
+        : "Recipe removed from your favorites.");
+    } catch (error) {
+      console.error("Could not update recipe favorites:", error);
+      setFavoriteStatus(error.message || "Could not update your favorites. Please try again.");
+    } finally {
+      if (shadow === root && currentDishData === dishData) {
+        button.disabled = false;
+      }
+    }
   }
  
   // Show lookup status
@@ -139,6 +252,7 @@
     if (host) host.remove();
     host = null;
     shadow = null;
+    currentDishData = null;
   }
  
   // Dismiss card on outside click
