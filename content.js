@@ -6,7 +6,6 @@ globalThis.__cooksContentScriptLoaded = true;
 
 let contextImage = null;
 
-// Capture context-menu image
 document.addEventListener("contextmenu", function (event) {
   const target = event.target;
   if (target instanceof HTMLImageElement) {
@@ -19,7 +18,6 @@ document.addEventListener("contextmenu", function (event) {
   }
 }, true);
 
-// Build selection requests
 function createTextRequestPackage(text) {
   return {
     type: "IDENTIFY_DISH_FROM_TEXT",
@@ -30,7 +28,6 @@ function createTextRequestPackage(text) {
   };
 }
 
-// Package the selected image URL, optional alt text, and source page.
 function createImageRequestPackage(imageUrl, altText, imagePermissionGranted) {
   if (typeof altText === "undefined") {
     altText = "";
@@ -49,7 +46,6 @@ function createImageRequestPackage(imageUrl, altText, imagePermissionGranted) {
   };
 }
 
-// Send the selected text or image
 function sendSelectionPackage(message) {
   const payload = message && message.payload ? message.payload : {};
   const selectionType = payload.selectionType;
@@ -94,7 +90,6 @@ function sendSelectionPackage(message) {
   return chrome.runtime.sendMessage(requestPackage);
 }
 
-// Return the response to the page
 function returnResponseToPage(response) {
   window.postMessage(
     {
@@ -106,7 +101,6 @@ function returnResponseToPage(response) {
   );
 }
 
-// Handle selection capture
 chrome.runtime.onMessage.addListener(function (message, _sender, sendResponse) {
   if (!message || message.type !== "COOKS_CAPTURE_SELECTION") {
     return;

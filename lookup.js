@@ -1,4 +1,3 @@
-// Context-menu recipe lookup
  
 (function () {
   if (globalThis.__cooksLookupLoaded) return;
@@ -7,7 +6,6 @@
   const MAX_TEXT_LENGTH = 1000; 
   let lookupId = 0; 
  
-  // Format lookup errors
   function describeError(result) {
     const error = result && result.error ? result.error : {};
     if (error.code === "image_not_supported") {
@@ -39,7 +37,6 @@
     };
   }
  
-  // Open one lookup card at a time
   async function ask(request, openOptions) {
     const card = globalThis.__cooksCard;
     if (!card) return;
