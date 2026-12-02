@@ -246,7 +246,6 @@ async function processImageSelection(imageRequest) {
   }
 }
 
-// Register context-menu actions
 chrome.runtime.onInstalled.addListener(function () {
   chrome.contextMenus.removeAll(function () {
     if (chrome.runtime.lastError) {
