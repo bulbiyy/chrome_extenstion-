@@ -1,10 +1,16 @@
 async function sendUserSessionMessage(type, payload) {
   let response;
   try {
-    const request = payload === undefined ? { type } : { type, payload };
+    let request = { type: type };
+    if (payload !== undefined) {
+      request = { type: type, payload: payload };
+    }
     response = await chrome.runtime.sendMessage(request);
   } catch (error) {
-    const message = error?.message || "The user session request could not be completed.";
+    let message = "The user session request could not be completed.";
+    if (error && error.message) {
+      message = error.message;
+    }
     throw new Error(message);
   }
 
@@ -12,16 +18,23 @@ async function sendUserSessionMessage(type, payload) {
     throw new Error("The user session request could not be completed.");
   }
   if (response.error) {
-    const error = new Error(response.error.message || "The user session request failed.");
+    let message = "The user session request failed.";
+    if (response.error.message) {
+      message = response.error.message;
+    }
+    const error = new Error(message);
     error.code = response.error.code || "session_error";
     throw error;
   }
 
-  return response.payload || {};
+  if (response.payload) {
+    return response.payload;
+  }
+  return {};
 }
 
 globalThis.CooksUserSession = {
-  async signIn() {
+  signIn: async function () {
     const result = await sendUserSessionMessage("COOKS_SIGN_IN");
     if (!result.profile) {
       throw new Error("Google sign-in did not return a user profile.");
@@ -29,17 +42,23 @@ globalThis.CooksUserSession = {
     return result.profile;
   },
 
-  async getCurrentUser() {
+  getCurrentUser: async function () {
     const result = await sendUserSessionMessage("COOKS_GET_CURRENT_USER");
-    return result.userId || "anonymous";
+    if (result.userId) {
+      return result.userId;
+    }
+    return "anonymous";
   },
 
-  async getCurrentProfile() {
+  getCurrentProfile: async function () {
     const result = await sendUserSessionMessage("COOKS_GET_CURRENT_USER");
-    return result.profile || null;
+    if (result.profile) {
+      return result.profile;
+    }
+    return null;
   },
 
-  async signOut() {
+  signOut: async function () {
     await sendUserSessionMessage("COOKS_SIGN_OUT");
   },
 };

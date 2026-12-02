@@ -11,8 +11,14 @@ globalThis.geminiClientReady = Promise.resolve(
 globalThis.identityClient = createIdentityClient();
 globalThis.userSession = createUserSession(chrome.storage.local);
 globalThis.recipeCache = createRecipeCache(chrome.storage.local);
-globalThis.detectDishFromText = (selectedText) =>
-  globalThis.geminiClientReady.then((detect) => detect(selectedText));
-globalThis.detectDishFromImage = (imageRequest) =>
-  globalThis.geminiClientReady.then((detect) =>
-    detect.detectDishFromImage ? detect.detectDishFromImage(imageRequest) : detect(imageRequest));
+globalThis.detectDishFromText = async function (selectedText) {
+  const detect = await globalThis.geminiClientReady;
+  return detect(selectedText);
+};
+globalThis.detectDishFromImage = async function (imageRequest) {
+  const detect = await globalThis.geminiClientReady;
+  if (detect.detectDishFromImage) {
+    return detect.detectDishFromImage(imageRequest);
+  }
+  return detect(imageRequest);
+};

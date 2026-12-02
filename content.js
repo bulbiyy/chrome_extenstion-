@@ -1,4 +1,4 @@
-(() => {
+(function () {
 if (globalThis.__cooksContentScriptLoaded) {
   return;
 }
@@ -7,14 +7,16 @@ globalThis.__cooksContentScriptLoaded = true;
 let contextImage = null;
 
 // Capture context-menu image
-document.addEventListener("contextmenu", (event) => {
+document.addEventListener("contextmenu", function (event) {
   const target = event.target;
-  contextImage = target instanceof HTMLImageElement
-    ? {
-        imageUrl: target.currentSrc || target.src,
-        altText: target.alt || ""
-      }
-    : null;
+  if (target instanceof HTMLImageElement) {
+    contextImage = {
+      imageUrl: target.currentSrc || target.src,
+      altText: target.alt || "",
+    };
+  } else {
+    contextImage = null;
+  }
 }, true);
 
 // Build selection requests
@@ -23,53 +25,67 @@ function createTextRequestPackage(text) {
     type: "IDENTIFY_DISH_FROM_TEXT",
     payload: {
       text: text.trim(),
-      pageUrl: window.location.href
-    }
+      pageUrl: window.location.href,
+    },
   };
 }
 
 // Package the selected image URL, optional alt text, and source page.
-function createImageRequestPackage(imageUrl, altText = "", imagePermissionGranted = true) {
+function createImageRequestPackage(imageUrl, altText, imagePermissionGranted) {
+  if (typeof altText === "undefined") {
+    altText = "";
+  }
+  if (typeof imagePermissionGranted === "undefined") {
+    imagePermissionGranted = true;
+  }
   return {
     type: "IDENTIFY_DISH_FROM_IMAGE",
     payload: {
-      imageUrl,
-      altText,
+      imageUrl: imageUrl,
+      altText: altText,
       pageUrl: window.location.href,
-      imagePermissionGranted
-    }
+      imagePermissionGranted: imagePermissionGranted,
+    },
   };
 }
 
 // Send the selected text or image
 function sendSelectionPackage(message) {
-  const {
-    selectionType,
-    fallbackText,
-    fallbackImageUrl,
-    imagePermissionGranted
-  } = message.payload || {};
+  const payload = message && message.payload ? message.payload : {};
+  const selectionType = payload.selectionType;
+  const fallbackText = payload.fallbackText;
+  const fallbackImageUrl = payload.fallbackImageUrl;
+  const imagePermissionGranted = payload.imagePermissionGranted;
   let requestPackage;
   const MAX_TEXT_LENGTH = 1000;
 
   if (selectionType === "text") {
-    const selectedText = window.getSelection()?.toString().trim() || fallbackText?.trim();
+    const selection = window.getSelection();
+    let selectedText = "";
+    if (selection) {
+      selectedText = selection.toString().trim();
+    }
+    if (!selectedText && typeof fallbackText === "string") {
+      selectedText = fallbackText.trim();
+    }
     if (!selectedText) {
       throw new Error("No selected text was available.");
     }
-    else if (selectedText.length > MAX_TEXT_LENGTH) {
+    if (selectedText.length > MAX_TEXT_LENGTH) {
       throw new Error("Selected text is too long.");
     }
     requestPackage = createTextRequestPackage(selectedText);
   } else if (selectionType === "image") {
-    const imageUrl = contextImage?.imageUrl || fallbackImageUrl;
+    const imageUrl = contextImage && contextImage.imageUrl
+      ? contextImage.imageUrl
+      : fallbackImageUrl;
     if (!imageUrl) {
       throw new Error("No selected image URL was available.");
     }
     requestPackage = createImageRequestPackage(
       imageUrl,
-      contextImage?.altText || "",
-      imagePermissionGranted !== false
+      contextImage && contextImage.altText ? contextImage.altText : "",
+      imagePermissionGranted === false ? false : true
     );
   } else {
     throw new Error("Unsupported selection type.");
@@ -84,53 +100,57 @@ function returnResponseToPage(response) {
     {
       source: "cooks-extension",
       type: "COOKS_RESPONSE",
-      payload: response
+      payload: response,
     },
     window.location.origin
   );
 }
 
 // Handle selection capture
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type !== "COOKS_CAPTURE_SELECTION") {
+chrome.runtime.onMessage.addListener(function (message, _sender, sendResponse) {
+  if (!message || message.type !== "COOKS_CAPTURE_SELECTION") {
     return;
   }
 
-  sendSelectionPackage(message)
-    .then((response) => {
+  async function sendSelectionResponse() {
+    try {
+      const response = await sendSelectionPackage(message);
       returnResponseToPage(response);
       sendResponse(response);
-    })
-    .catch((error) => {
-        const selectionType = message.payload?.selectionType;
-        chrome.runtime.sendMessage({
+    } catch (error) {
+      const payload = message.payload || {};
+      const selectionType = payload.selectionType;
+      try {
+        const response = await chrome.runtime.sendMessage({
           type: "COOKS_SELECTION_ERROR",
           payload: {
-            selectionType,
+            selectionType: selectionType,
             selectionValue: selectionType === "text"
-              ? message.payload?.fallbackText
-              : message.payload?.fallbackImageUrl,
-            message: error.message
-          }
-        }).then((response) => {
-          returnResponseToPage(response);
-          sendResponse(response);
-        }).catch((reportError) => {
-          console.error("Could not report the selection error to the extension:", reportError);
-          const response = {
-            type: "COOKS_ERROR",
-            payload: {
-              ok: false,
-              error: {
-                code: "client_unavailable",
-                message: error.message || "Could not reach Cooks."
-              }
-            }
-          };
-          returnResponseToPage(response);
-          sendResponse(response);
+              ? payload.fallbackText
+              : payload.fallbackImageUrl,
+            message: error.message,
+          },
         });
-      });
+        returnResponseToPage(response);
+        sendResponse(response);
+      } catch (reportError) {
+        console.error("Could not report the selection error to the extension:", reportError);
+        const response = {
+          type: "COOKS_ERROR",
+          payload: {
+            ok: false,
+            error: {
+              code: "client_unavailable",
+              message: error.message || "Could not reach Cooks.",
+            },
+          },
+        };
+        returnResponseToPage(response);
+        sendResponse(response);
+      }
+    }
+  }
+  sendSelectionResponse();
 
   return true;
 });

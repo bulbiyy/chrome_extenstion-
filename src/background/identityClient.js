@@ -1,13 +1,7 @@
 const USER_INFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
 
 function failure(code, message) {
-  return { ok: false, error: { code, message } };
-}
-
-function isUserCancellation(error) {
-  return /user did not approve|user canceled|user cancelled|user denied/i.test(
-    error?.message || "",
-  );
+  return { ok: false, error: { code: code, message: message } };
 }
 
 function parseGoogleProfile(profile) {
@@ -31,14 +25,22 @@ function parseGoogleProfile(profile) {
   };
 }
 
-export function createIdentityClient({
-  identityApi = globalThis.chrome?.identity,
-  fetchImpl = globalThis.fetch,
-} = {}) {
+export function createIdentityClient(options) {
+  if (typeof options === "undefined") {
+    options = {};
+  }
+  let identityApi = globalThis.chrome && globalThis.chrome.identity;
+  let fetchFunction = globalThis.fetch;
+  if (typeof options.identityApi !== "undefined") {
+    identityApi = options.identityApi;
+  }
+  if (typeof options.fetchImpl !== "undefined") {
+    fetchFunction = options.fetchImpl;
+  }
   let cachedToken = null;
 
   return {
-    async signIn() {
+    signIn: async function () {
       if (!identityApi || typeof identityApi.getAuthToken !== "function") {
         return failure(
           "auth_error",
@@ -51,22 +53,34 @@ export function createIdentityClient({
         const tokenResult = await identityApi.getAuthToken({
           interactive: true,
         });
-        token =
-          typeof tokenResult === "string" ? tokenResult : tokenResult?.token;
+        if (typeof tokenResult === "string") {
+          token = tokenResult;
+        } else if (tokenResult && typeof tokenResult.token === "string") {
+          token = tokenResult.token;
+        }
         if (typeof token !== "string" || token === "") {
           return failure("auth_error", "Google did not return an access token.");
         }
         cachedToken = token;
       } catch (error) {
-        if (isUserCancellation(error)) {
+        let errorMessage = "";
+        if (error && typeof error.message === "string") {
+          errorMessage = error.message.toLowerCase();
+        }
+        if (
+          errorMessage.includes("user did not approve") ||
+          errorMessage.includes("user canceled") ||
+          errorMessage.includes("user cancelled") ||
+          errorMessage.includes("user denied")
+        ) {
           return failure("auth_cancelled", "Google sign-in was canceled.");
         }
         return failure("auth_error", "Google sign-in failed.");
       }
 
       try {
-        const response = await fetchImpl(USER_INFO_URL, {
-          headers: { Authorization: `Bearer ${token}` },
+        const response = await fetchFunction(USER_INFO_URL, {
+          headers: { Authorization: "Bearer " + token },
         });
         if (!response.ok) {
           return failure(
@@ -75,15 +89,15 @@ export function createIdentityClient({
           );
         }
 
-        const profile = parseGoogleProfile(await response.json());
-        if (!profile) {
+        const googleProfile = parseGoogleProfile(await response.json());
+        if (!googleProfile) {
           return failure(
             "bad_response",
             "Google returned an invalid profile.",
           );
         }
 
-        return { ok: true, data: profile };
+        return { ok: true, data: googleProfile };
       } catch {
         return failure(
           "profile_error",
@@ -92,7 +106,7 @@ export function createIdentityClient({
       }
     },
 
-    async signOut() {
+    signOut: async function () {
       if (!identityApi) {
         return failure("auth_error", "Google sign-out is unavailable.");
       }

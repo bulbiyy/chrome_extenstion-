@@ -1,7 +1,6 @@
 let currentDishData = null;
 let activeProfile = null;
 
-// Load saved recipe result
 async function loadRecipeResponse() {
   const title = document.getElementById("dish-name");
   if (!title) {
@@ -47,18 +46,24 @@ async function loadRecipeResponse() {
 
 function isValidDish(data) {
   return Boolean(
-    data?.isDish === true &&
+    data &&
+    data.isDish === true &&
     typeof data.dishName === "string" &&
     data.dishName.trim() &&
     Number.isFinite(data.confidence) &&
     data.confidence >= 0.75 &&
     data.confidence <= 1 &&
-    Array.isArray(data.recipe?.ingredients) &&
+    data.recipe &&
+    Array.isArray(data.recipe.ingredients) &&
     data.recipe.ingredients.length > 0 &&
-    data.recipe.ingredients.every((item) => typeof item === "string" && item.trim()) &&
-    Array.isArray(data.recipe?.steps) &&
+    data.recipe.ingredients.every(function (item) {
+      return typeof item === "string" && item.trim();
+    }) &&
+    Array.isArray(data.recipe.steps) &&
     data.recipe.steps.length > 0 &&
-    data.recipe.steps.every((step) => typeof step === "string" && step.trim())
+    data.recipe.steps.every(function (step) {
+      return typeof step === "string" && step.trim();
+    })
   );
 }
 
@@ -92,18 +97,23 @@ function getInstructionCharacterCount(recipe) {
 }
 
 function isSameSavedRecipe(savedRecipe, dishData) {
-  return typeof savedRecipe?.dishName === "string" &&
+  return Boolean(savedRecipe) &&
+    typeof savedRecipe.dishName === "string" &&
     savedRecipe.dishName.trim().toLocaleLowerCase() ===
       dishData.dishName.trim().toLocaleLowerCase() &&
-    Array.isArray(savedRecipe.recipe?.steps) &&
+    savedRecipe.recipe &&
+    Array.isArray(savedRecipe.recipe.steps) &&
     getInstructionCharacterCount(savedRecipe.recipe) ===
       getInstructionCharacterCount(dishData.recipe);
 }
 
 function isSavedDish(savedRecipes, dishData) {
-  return savedRecipes.some((recipe) =>
-    isSameSavedRecipe(recipe, dishData)
-  );
+  for (let index = 0; index < savedRecipes.length; index += 1) {
+    if (isSameSavedRecipe(savedRecipes[index], dishData)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function updateSaveButtonState() {
@@ -144,20 +154,26 @@ async function toggleSavedRecipe() {
   saveButton.disabled = true;
   setSaveStatus("");
   try {
-    const userId = await CooksUserSession.getCurrentUser();
+    const userId = activeProfile.userId;
     const storageKey = getSavedRecipeStorageKey(userId);
     const stored = await chrome.storage.local.get(storageKey);
     const savedRecipes = Array.isArray(stored[storageKey]) ? stored[storageKey] : [];
     const alreadySaved = isSavedDish(savedRecipes, currentDishData);
-    const updatedRecipes = alreadySaved
-      ? savedRecipes.filter((recipe) =>
-          !isSameSavedRecipe(recipe, currentDishData)
-        )
-      : [...savedRecipes, {
-          ...currentDishData,
-          savedImage: document.getElementById("dish-image")?.src || "",
-          savedAt: new Date().toISOString()
-        }];
+    let updatedRecipes = [];
+    if (alreadySaved) {
+      for (let index = 0; index < savedRecipes.length; index += 1) {
+        if (!isSameSavedRecipe(savedRecipes[index], currentDishData)) {
+          updatedRecipes.push(savedRecipes[index]);
+        }
+      }
+    } else {
+      const recipeToSave = Object.assign({}, currentDishData);
+      const dishImage = document.getElementById("dish-image");
+      recipeToSave.savedImage = dishImage ? dishImage.src : "";
+      recipeToSave.savedAt = new Date().toISOString();
+      updatedRecipes = savedRecipes.slice();
+      updatedRecipes.push(recipeToSave);
+    }
 
     await chrome.storage.local.set({ [storageKey]: updatedRecipes });
     saveButton.setAttribute("aria-pressed", String(!alreadySaved));
@@ -187,7 +203,7 @@ async function loadPopupImage() {
   const imageTag = document.querySelector(".image-tag");
   const testImageUrl = chrome.runtime.getURL("assets/pasta.svg");
   image.dataset.source = "test";
-  image.addEventListener("error", () => {
+  image.addEventListener("error", function () {
     if (image.dataset.source === "selected") {
       image.dataset.source = "test";
       image.src = testImageUrl;
@@ -220,17 +236,19 @@ async function loadPopupImage() {
   }
 }
  
-chrome.storage.onChanged?.addListener((changes, areaName) => {
-  if (
-    areaName !== "local" ||
-    (!changes.recipeResponse && !changes.selectedImageUrl)
-  ) {
-    return;
-  }
+if (chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener(function (changes, areaName) {
+    if (
+      areaName !== "local" ||
+      (!changes.recipeResponse && !changes.selectedImageUrl)
+    ) {
+      return;
+    }
 
-  loadRecipeResponse();
-  loadPopupImage();
-});
+    loadRecipeResponse();
+    loadPopupImage();
+  });
+}
 
 loadRecipeResponse();
 loadPopupImage();
@@ -250,9 +268,10 @@ function showView(view) {
 }
 
 function setActiveProfile(profile) {
-  activeProfile = profile?.provider === "google" && profile.userId
-    ? profile
-    : null;
+  activeProfile = null;
+  if (profile && profile.provider === "google" && profile.userId) {
+    activeProfile = profile;
+  }
   const isSignedIn = Boolean(activeProfile);
   const favoritesButton = document.getElementById("show-favorites");
   const saveButton = document.getElementById("favorite-button");
@@ -294,7 +313,7 @@ async function refreshFavorites() {
     open.className = "favorite-open";
     open.setAttribute("aria-label", `Open ${recipe.dishName} recipe`);
     open.textContent = "→";
-    open.addEventListener("click", () => {
+    open.addEventListener("click", function () {
       CooksRender.renderRecipe(recipe);
       const dishImage = document.getElementById("dish-image");
       dishImage.src = recipe.savedImage || chrome.runtime.getURL("assets/pasta.svg");
@@ -308,48 +327,85 @@ async function refreshFavorites() {
   }
 }
 
-googleSignInButton?.addEventListener("click", async () => {
-  authError.hidden = true;
-  googleSignInButton.disabled = true;
-  const originalLabel = googleSignInButton.textContent;
-  googleSignInButton.textContent = "Connecting to Google…";
+if (googleSignInButton) {
+  googleSignInButton.addEventListener("click", async function () {
+    authError.hidden = true;
+    googleSignInButton.disabled = true;
+    const originalLabel = googleSignInButton.textContent;
+    googleSignInButton.textContent = "Connecting to Google…";
 
-  try {
-    const profile = await CooksUserSession.signIn();
-    showAccount(profile);
+    try {
+      const profile = await CooksUserSession.signIn();
+      showAccount(profile);
+      showView("recipe");
+      await updateSaveButtonState();
+      await refreshFavorites();
+    } catch (error) {
+      authError.textContent =
+        "Google sign-in isn't available for your Chrome profile. Please try again, switch to a different profile, or access Cooks as a guest.";
+      authError.hidden = false;
+    } finally {
+      googleSignInButton.disabled = false;
+      googleSignInButton.textContent = originalLabel;
+    }
+  });
+}
+
+const guestButton = document.getElementById("continue-as-guest");
+if (guestButton) {
+  guestButton.addEventListener("click", function () {
+    authError.hidden = true;
+    setActiveProfile(null);
     showView("recipe");
-    await updateSaveButtonState();
-    await refreshFavorites();
-  } catch (error) {
-    authError.textContent =
-      "Google sign-in isn't available for your Chrome profile. Please try again, switch to a different profile, or access Cooks as a guest.";
-    authError.hidden = false;
-  } finally {
-    googleSignInButton.disabled = false;
-    googleSignInButton.textContent = originalLabel;
-  }
-});
+    setSaveButtonEnabled(false);
+  });
+}
 
-document.getElementById("continue-as-guest")?.addEventListener("click", () => {
-  authError.hidden = true;
-  setActiveProfile(null);
-  showView("recipe");
-  setSaveButtonEnabled(false);
-});
-document.getElementById("show-favorites")?.addEventListener("click", async () => {
-  if (!activeProfile) return;
-  await refreshFavorites();
-  showView("favorites");
-});
-document.getElementById("show-recipe")?.addEventListener("click", () => showView("recipe"));
-document.getElementById("back-from-favorites")?.addEventListener("click", () => showView("recipe"));
-document.getElementById("account-button")?.addEventListener("click", () => {
-  showView(activeProfile ? "account" : "auth");
-});
-document.getElementById("favorites-account-button")?.addEventListener("click", () => {
-  showView(activeProfile ? "account" : "auth");
-});
-document.getElementById("back-from-account")?.addEventListener("click", () => showView("recipe"));
+const favoritesLink = document.getElementById("show-favorites");
+if (favoritesLink) {
+  favoritesLink.addEventListener("click", async function () {
+    if (!activeProfile) {
+      return;
+    }
+    await refreshFavorites();
+    showView("favorites");
+  });
+}
+
+const showRecipeButton = document.getElementById("show-recipe");
+if (showRecipeButton) {
+  showRecipeButton.addEventListener("click", function () {
+    showView("recipe");
+  });
+}
+
+const backFromFavoritesButton = document.getElementById("back-from-favorites");
+if (backFromFavoritesButton) {
+  backFromFavoritesButton.addEventListener("click", function () {
+    showView("recipe");
+  });
+}
+
+const accountButton = document.getElementById("account-button");
+if (accountButton) {
+  accountButton.addEventListener("click", function () {
+    showView(activeProfile ? "account" : "auth");
+  });
+}
+
+const favoritesAccountButton = document.getElementById("favorites-account-button");
+if (favoritesAccountButton) {
+  favoritesAccountButton.addEventListener("click", function () {
+    showView(activeProfile ? "account" : "auth");
+  });
+}
+
+const backFromAccountButton = document.getElementById("back-from-account");
+if (backFromAccountButton) {
+  backFromAccountButton.addEventListener("click", function () {
+    showView("recipe");
+  });
+}
 
 async function signOutToLogin() {
   const accountError = document.getElementById("account-error");
@@ -367,10 +423,13 @@ async function signOutToLogin() {
   }
 }
 
-document.getElementById("sign-out")?.addEventListener("click", signOutToLogin);
+const signOutButton = document.getElementById("sign-out");
+if (signOutButton) {
+  signOutButton.addEventListener("click", signOutToLogin);
+}
 setActiveProfile(null);
 
-(async () => {
+async function restorePopupSession() {
   if (!authView) return;
   try {
     const profile = await CooksUserSession.getCurrentProfile();
@@ -390,9 +449,13 @@ setActiveProfile(null);
     authError.hidden = false;
     showView("auth");
   }
-})();
+}
+restorePopupSession();
 
-document.getElementById("favorite-button")?.addEventListener("click", toggleSavedRecipe);
+const favoriteButton = document.getElementById("favorite-button");
+if (favoriteButton) {
+  favoriteButton.addEventListener("click", toggleSavedRecipe);
+}
 
 const recipeFiles = document.getElementById("recipe-files");
 const fileSelectionStatus = document.getElementById("file-selection-status");

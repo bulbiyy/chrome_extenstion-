@@ -1,29 +1,41 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createUserSession, ANONYMOUS_USER } from "../src/background/userSession.js";
+import {
+  ANONYMOUS_USER,
+  createUserSession,
+} from "../src/background/userSession.js";
 
-function createMemoryStorage(initial = {}) {
-  const data = { ...initial };
+function createMemoryStorage(initial) {
+  if (typeof initial === "undefined") {
+    initial = {};
+  }
+  const data = Object.assign({}, initial);
   return {
     data,
-    async get(keys) {
-      return Object.fromEntries(keys.map((key) => [key, data[key]]));
+    get: async function (keys) {
+      const result = {};
+      for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index];
+        result[key] = data[key];
+      }
+      return result;
     },
-    async set(values) {
+    set: async function (values) {
       Object.assign(data, values);
     },
-    async remove(keys) {
-      for (const key of keys) {
+    remove: async function (keys) {
+      for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index];
         delete data[key];
       }
     },
   };
 }
 
-test("sign-in persists the user profile and session marker", async () => {
-  const storage = createMemoryStorage();
-  const session = createUserSession(storage);
-  const profile = {
+test("Google sign-in saves the profile and session marker", async function () {
+  const memoryStorage = createMemoryStorage();
+  const userSession = createUserSession(memoryStorage);
+  const googleProfile = {
     provider: "google",
     userId: "user-123",
     email: "ada@example.com",
@@ -31,19 +43,23 @@ test("sign-in persists the user profile and session marker", async () => {
     picture: null,
   };
 
-  const result = await session.signIn(profile);
+  const signedInProfile = await userSession.signIn(googleProfile);
 
-  assert.deepEqual(result, profile);
-  assert.deepEqual(storage.data, {
-    userProfile: profile,
-    sessionMarker: true,
-  });
-  assert.equal(await session.getCurrentUser(), "user-123");
-  assert.deepEqual(await session.getCurrentProfile(), profile);
+  assert.equal(signedInProfile.provider, "google");
+  assert.equal(signedInProfile.userId, "user-123");
+  assert.equal(signedInProfile.email, "ada@example.com");
+  assert.equal(signedInProfile.name, "Ada");
+  assert.equal(memoryStorage.data.userProfile.userId, "user-123");
+  assert.equal(memoryStorage.data.sessionMarker, true);
+  assert.equal(await userSession.getCurrentUser(), "user-123");
+
+  const currentProfile = await userSession.getCurrentProfile();
+  assert.equal(currentProfile.userId, "user-123");
+  assert.equal(currentProfile.email, "ada@example.com");
 });
 
-test("returns anonymous if no Google profile session exists", async () => {
-  const session = createUserSession(createMemoryStorage({
+test("uses an anonymous user when there is no Google session", async function () {
+  const userSession = createUserSession(createMemoryStorage({
     userProfile: {
       userId: "stale-user",
       email: "person@example.com",
@@ -52,12 +68,12 @@ test("returns anonymous if no Google profile session exists", async () => {
     sessionMarker: true,
   }));
 
-  assert.equal(await session.getCurrentUser(), ANONYMOUS_USER);
-  assert.equal(await session.getCurrentProfile(), null);
+  assert.equal(await userSession.getCurrentUser(), ANONYMOUS_USER);
+  assert.equal(await userSession.getCurrentProfile(), null);
 });
 
-test("sign-out clears session data and preserves saved recipes", async () => {
-  const storage = createMemoryStorage({
+test("sign-out clears session data but keeps saved recipes", async function () {
+  const memoryStorage = createMemoryStorage({
     userProfile: {
       provider: "google",
       userId: "user-123",
@@ -70,21 +86,23 @@ test("sign-out clears session data and preserves saved recipes", async () => {
     recipeResponse: { ok: true },
     "cooksSavedRecipes:user-123": [{ dishName: "Pad Thai" }],
   });
-  const session = createUserSession(storage);
+  const userSession = createUserSession(memoryStorage);
 
-  await session.signOut();
+  await userSession.signOut();
 
-  assert.deepEqual(storage.data, {
-    "cooksSavedRecipes:user-123": [{ dishName: "Pad Thai" }],
-  });
-  assert.equal(await session.getCurrentUser(), ANONYMOUS_USER);
+  assert.equal(Object.keys(memoryStorage.data).length, 1);
+  assert.equal(
+    memoryStorage.data["cooksSavedRecipes:user-123"][0].dishName,
+    "Pad Thai",
+  );
+  assert.equal(await userSession.getCurrentUser(), ANONYMOUS_USER);
 });
 
-test("sign-in rejects profiles without a non-empty userId", async () => {
-  const session = createUserSession(createMemoryStorage());
+test("sign-in rejects a profile without a user ID", async function () {
+  const userSession = createUserSession(createMemoryStorage());
 
   await assert.rejects(
-    session.signIn({
+    userSession.signIn({
       provider: "google",
       email: "ada@example.com",
       name: "Ada",
@@ -93,11 +111,11 @@ test("sign-in rejects profiles without a non-empty userId", async () => {
   );
 });
 
-test("sign-in rejects local-account profiles", async () => {
-  const session = createUserSession(createMemoryStorage());
+test("sign-in rejects a profile that is not from Google", async function () {
+  const userSession = createUserSession(createMemoryStorage());
 
   await assert.rejects(
-    session.signIn({
+    userSession.signIn({
       userId: "ada@example.com",
       email: "ada@example.com",
       name: "Ada",

@@ -59,7 +59,7 @@ function buildRequestBody(parts) {
     contents: [
       {
         role: "user",
-        parts,
+        parts: parts,
       },
     ],
     generationConfig: {
@@ -104,7 +104,14 @@ class ImageRequestError extends Error {
 }
 
 function inferMimeType(url, response) {
-  const headerValue = response?.headers?.get?.("content-type") || "";
+  let headerValue = "";
+  if (
+    response &&
+    response.headers &&
+    typeof response.headers.get === "function"
+  ) {
+    headerValue = response.headers.get("content-type") || "";
+  }
   let mimeType = headerValue.split(";", 1)[0].trim().toLowerCase();
   if (mimeType === "image/jpg") {
     mimeType = "image/jpeg";
@@ -132,7 +139,14 @@ function inferMimeType(url, response) {
 }
 
 async function readImageBytes(response) {
-  const contentLength = Number(response.headers?.get?.("content-length"));
+  let contentLengthHeader = "";
+  if (
+    response.headers &&
+    typeof response.headers.get === "function"
+  ) {
+    contentLengthHeader = response.headers.get("content-length") || "";
+  }
+  const contentLength = Number(contentLengthHeader);
   if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
     throw new ImageRequestError(
       "image_too_large",
@@ -140,16 +154,17 @@ async function readImageBytes(response) {
     );
   }
 
-  if (response.body?.getReader) {
+  if (response.body && typeof response.body.getReader === "function") {
     const reader = response.body.getReader();
     const chunks = [];
     let totalBytes = 0;
     try {
       while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
+        const readResult = await reader.read();
+        if (readResult.done) {
           break;
         }
+        const value = readResult.value;
         totalBytes += value.byteLength;
         if (totalBytes > MAX_IMAGE_BYTES) {
           await reader.cancel();
@@ -161,7 +176,9 @@ async function readImageBytes(response) {
         chunks.push(value);
       }
     } finally {
-      reader.releaseLock?.();
+      if (typeof reader.releaseLock === "function") {
+        reader.releaseLock();
+      }
     }
 
     const bytes = new Uint8Array(totalBytes);
@@ -216,21 +233,22 @@ function encodeBase64(bytes) {
   const chunks = [];
   const chunkSize = 0x8000;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize)));
+    chunks.push(
+      String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunkSize)),
+    );
   }
   return btoa(chunks.join(""));
 }
 
 async function fetchImageData(imageUrl, fetchImpl, signal) {
-  const response = await fetchImpl(imageUrl, { method: "GET", signal });
+  const response = await fetchImpl(imageUrl, { method: "GET", signal: signal });
   if (!response || !response.ok) {
-    throw new ImageRequestError(
-      "image_fetch",
-      response?.status
-        ? `The image host returned HTTP ${response.status}; it may block extension access.`
-        : "The image host could not be reached.",
-      response?.status,
-    );
+    const status = response ? response.status : undefined;
+    let message = "The image host could not be reached.";
+    if (status) {
+      message = `The image host returned HTTP ${status}; it may block extension access.`;
+    }
+    throw new ImageRequestError("image_fetch", message, status);
   }
 
   const mimeType = inferMimeType(imageUrl, response);
@@ -242,10 +260,17 @@ async function fetchImageData(imageUrl, fetchImpl, signal) {
   }
 
   const bytes = await readImageBytes(response);
-  return { mimeType, data: encodeBase64(bytes) };
+  return { mimeType: mimeType, data: encodeBase64(bytes) };
 }
 
-function buildImageRequest({ imageUrl, altText = "", pageUrl = "", imageData }) {
+function buildImageRequest(imageRequest) {
+  const altText = typeof imageRequest.altText === "undefined"
+    ? ""
+    : imageRequest.altText;
+  const pageUrl = typeof imageRequest.pageUrl === "undefined"
+    ? ""
+    : imageRequest.pageUrl;
+  const imageData = imageRequest.imageData;
   const imageDescription = [
     altText ? `The alt text for the image is: ${altText}.` : "The image has no alt text.",
     pageUrl ? `The image came from: ${pageUrl}.` : "The source page is unavailable.",
@@ -266,7 +291,7 @@ async function callGemini(requestBody, signal, apiKey, fetchImpl) {
       "x-goog-api-key": apiKey,
     },
     body: JSON.stringify(requestBody),
-    signal,
+    signal: signal,
   });
 
   return {
@@ -278,7 +303,17 @@ async function callGemini(requestBody, signal, apiKey, fetchImpl) {
 
 function parseGeminiResponse(responseText) {
   const envelope = JSON.parse(responseText);
-  const candidateText = envelope?.candidates?.[0]?.content?.parts?.[0]?.text;
+  let candidateText;
+  if (
+    envelope &&
+    envelope.candidates &&
+    envelope.candidates[0] &&
+    envelope.candidates[0].content &&
+    envelope.candidates[0].content.parts &&
+    envelope.candidates[0].content.parts[0]
+  ) {
+    candidateText = envelope.candidates[0].content.parts[0].text;
+  }
 
   if (typeof candidateText !== "string" || candidateText.trim() === "") {
     return null;
@@ -289,20 +324,25 @@ function parseGeminiResponse(responseText) {
     .replace(/^```[a-zA-Z0-9_-]*\s*/, "")
     .replace(/\s*```$/, "");
   const data = JSON.parse(jsonText);
-  const languageCode = normalizeLanguageCode(data?.language);
+  const languageCode = normalizeLanguageCode(data ? data.language : undefined);
   const validRecipe =
-    data?.recipe !== null &&
-    typeof data?.recipe === "object" &&
+    data &&
+    data.recipe !== null &&
+    typeof data.recipe === "object" &&
     !Array.isArray(data.recipe) &&
     Array.isArray(data.recipe.ingredients) &&
     data.recipe.ingredients.length > 0 &&
     data.recipe.ingredients.every(
-      (item) => typeof item === "string" && item.trim() !== "",
+      function (item) {
+        return typeof item === "string" && item.trim() !== "";
+      },
     ) &&
     Array.isArray(data.recipe.steps) &&
     data.recipe.steps.length > 0 &&
     data.recipe.steps.every(
-      (step) => typeof step === "string" && step.trim() !== "",
+      function (step) {
+        return typeof step === "string" && step.trim() !== "";
+      },
     );
 
   if (
@@ -335,8 +375,8 @@ function parseGeminiResponse(responseText) {
     confidence >= DISH_CONFIDENCE_THRESHOLD;
 
   return {
-    isDish,
-    confidence,
+    isDish: isDish,
+    confidence: confidence,
     dishCount: data.dishCount,
     dishName: isDish ? data.dishName : null,
     language: languageCode,
@@ -345,19 +385,18 @@ function parseGeminiResponse(responseText) {
 }
 
 function failure(code, message, status) {
-  const error = { code, message };
+  const error = { code: code, message: message };
   if (status !== undefined) {
     error.status = status;
   }
-  return { ok: false, error };
+  return { ok: false, error: error };
 }
 
-async function runGeminiRequest({
-  apiKey,
-  fetchImpl,
-  requestBody,
-  signal,
-}) {
+async function runGeminiRequest(request) {
+  const apiKey = request.apiKey;
+  const fetchImpl = request.fetchImpl;
+  const requestBody = request.requestBody;
+  const signal = request.signal;
   const result = await callGemini(requestBody, signal, apiKey, fetchImpl);
   if (!result.ok) {
     return failure(
@@ -375,14 +414,14 @@ async function runGeminiRequest({
     );
   }
 
-  return { ok: true, data };
+  return { ok: true, data: data };
 }
 
 async function runWithRequestTimeout(operation, requestTimeoutMs) {
   const controller = new AbortController();
   let timeoutId;
-  const timeout = new Promise((_, reject) => {
-    timeoutId = setTimeout(() => {
+  const timeout = new Promise(function (_, reject) {
+    timeoutId = setTimeout(function () {
       controller.abort();
       reject(new Error("request_timeout"));
     }, requestTimeoutMs);
@@ -390,14 +429,17 @@ async function runWithRequestTimeout(operation, requestTimeoutMs) {
 
   try {
     return await Promise.race([
-      Promise.resolve().then(() => operation(controller.signal)),
+      operation(controller.signal),
       timeout,
     ]);
   } catch (error) {
-    if (controller.signal.aborted || error?.message === "request_timeout") {
+    if (
+      controller.signal.aborted ||
+      (error && error.message === "request_timeout")
+    ) {
       return failure("timeout", "The recipe request took too long. Please try again.");
     }
-    if (error?.code) {
+    if (error && error.code) {
       return failure(error.code, error.message, error.status);
     }
     if (error instanceof SyntaxError) {
@@ -409,18 +451,28 @@ async function runWithRequestTimeout(operation, requestTimeoutMs) {
   }
 }
 
-export function createGeminiClient({
-  apiKey,
-  fetchImpl = globalThis.fetch,
-  requestTimeoutMs = REQUEST_TIMEOUT_MS,
-}) {
-  const detectDishFromImage = async function detectDishFromImage({
-    imageUrl,
-    altText = "",
-    pageUrl = "",
-    imageWidth,
-    imageHeight,
-  } = {}) {
+export function createGeminiClient(options) {
+  const apiKey = options.apiKey;
+  const fetchImpl = typeof options.fetchImpl === "undefined"
+    ? globalThis.fetch
+    : options.fetchImpl;
+  const requestTimeoutMs = typeof options.requestTimeoutMs === "undefined"
+    ? REQUEST_TIMEOUT_MS
+    : options.requestTimeoutMs;
+
+  async function detectDishFromImage(imageRequest) {
+    if (typeof imageRequest === "undefined") {
+      imageRequest = {};
+    }
+    const imageUrl = imageRequest.imageUrl;
+    const altText = typeof imageRequest.altText === "undefined"
+      ? ""
+      : imageRequest.altText;
+    const pageUrl = typeof imageRequest.pageUrl === "undefined"
+      ? ""
+      : imageRequest.pageUrl;
+    const imageWidth = imageRequest.imageWidth;
+    const imageHeight = imageRequest.imageHeight;
     if (typeof imageUrl !== "string" || imageUrl.trim() === "") {
       return failure("bad_input", "Please select an image to check.");
     }
@@ -438,13 +490,13 @@ export function createGeminiClient({
       return failure("invalid_image_size", dimensions.message);
     }
 
-    return runWithRequestTimeout(async (signal) => {
+    return runWithRequestTimeout(async function (signal) {
       const imageData = await fetchImageData(imageUrl, fetchImpl, signal);
       const requestBody = buildImageRequest({
-        imageUrl,
-        altText,
-        pageUrl,
-        imageData,
+        imageUrl: imageUrl,
+        altText: altText,
+        pageUrl: pageUrl,
+        imageData: imageData,
       });
       if (
         new TextEncoder().encode(JSON.stringify(requestBody)).byteLength >
@@ -456,15 +508,15 @@ export function createGeminiClient({
         );
       }
       return runGeminiRequest({
-        apiKey,
-        fetchImpl,
-        requestBody,
-        signal,
+        apiKey: apiKey,
+        fetchImpl: fetchImpl,
+        requestBody: requestBody,
+        signal: signal,
       });
     }, requestTimeoutMs);
-  };
+  }
 
-  const detectDishFromText = async function detectDishFromText(selectedText) {
+  async function detectDishFromText(selectedText) {
     if (typeof selectedText === "object" && selectedText !== null && !Array.isArray(selectedText)) {
       return detectDishFromImage(selectedText);
     }
@@ -474,12 +526,14 @@ export function createGeminiClient({
     }
 
     return runWithRequestTimeout(
-      (signal) => runGeminiRequest({
-        apiKey,
-        fetchImpl,
-        requestBody: buildTextRequest(selectedText),
-        signal,
-      }),
+      function (signal) {
+        return runGeminiRequest({
+          apiKey: apiKey,
+          fetchImpl: fetchImpl,
+          requestBody: buildTextRequest(selectedText),
+          signal: signal,
+        });
+      },
       requestTimeoutMs,
     );
   };

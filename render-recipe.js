@@ -1,6 +1,6 @@
 // Shared recipe rendering
 
-(() => {
+(function () {
   // Demo recipe data
   const demoRecipe = {
     name: "Creamy Tomato Pasta",
@@ -27,7 +27,13 @@
   };
 
   // Safe text and URL helpers
-  function setText(id, value, fallback = "", root = document) {
+  function setText(id, value, fallback, root) {
+    if (typeof fallback === "undefined") {
+      fallback = "";
+    }
+    if (typeof root === "undefined") {
+      root = document;
+    }
     const element = root.getElementById(id);
     if (element) {
       element.textContent =
@@ -48,19 +54,23 @@
 
   // Normalize recipe response shapes
   function toDisplayModel(data) {
-    if (data?.isDish && data.recipe) {
+    if (data && data.isDish && data.recipe) {
       if (
         typeof data.dishName !== "string" ||
         !data.dishName.trim() ||
         !Array.isArray(data.recipe.ingredients) ||
         data.recipe.ingredients.length === 0 ||
         !data.recipe.ingredients.every(
-          (item) => typeof item === "string" && item.trim(),
+          function (item) {
+            return typeof item === "string" && item.trim();
+          },
         ) ||
         !Array.isArray(data.recipe.steps) ||
         data.recipe.steps.length === 0 ||
         !data.recipe.steps.every(
-          (step) => typeof step === "string" && step.trim(),
+          function (step) {
+            return typeof step === "string" && step.trim();
+          },
         )
       ) {
         return null;
@@ -74,7 +84,8 @@
         difficulty: data.difficulty || "",
         ingredients: data.recipe.ingredients,
         instructions: data.recipe.steps,
-        youtubeSearchUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${data.dishName} recipe`)}`,
+        youtubeSearchUrl: "https://www.youtube.com/results?search_query=" +
+          encodeURIComponent(data.dishName + " recipe"),
         references: []
       };
     }
@@ -84,10 +95,14 @@
       data.name.trim() &&
       Array.isArray(data.ingredients) &&
       data.ingredients.length > 0 &&
-      data.ingredients.every((item) => typeof item === "string" && item.trim()) &&
+      data.ingredients.every(function (item) {
+        return typeof item === "string" && item.trim();
+      }) &&
       Array.isArray(data.instructions) &&
       data.instructions.length > 0 &&
-      data.instructions.every((step) => typeof step === "string" && step.trim())
+      data.instructions.every(function (step) {
+        return typeof step === "string" && step.trim();
+      })
     ) {
       return data;
     }
@@ -112,7 +127,13 @@
     }
   }
 
-  function renderMessage(message, title = "Recipe unavailable", root = document) {
+  function renderMessage(message, title, root) {
+    if (typeof title === "undefined") {
+      title = "Recipe unavailable";
+    }
+    if (typeof root === "undefined") {
+      root = document;
+    }
     setLoading(false, root);
     setText("dish-name", title, "Recipe unavailable", root);
     setRecipeDetailsVisible(root, false);
@@ -129,16 +150,28 @@
     }
   }
 
-  function setLoading(loading, root = document, message = "Finding a recipe…") {
+  function setLoading(loading, root, message) {
+    if (typeof root === "undefined") {
+      root = document;
+    }
+    if (typeof message === "undefined") {
+      message = "Finding a recipe…";
+    }
     const status = root.getElementById("recipe-status");
     if (!status) return;
-    status.classList?.toggle("is-loading", loading);
-    status.setAttribute?.("aria-busy", String(loading));
+    if (status.classList) {
+      status.classList.toggle("is-loading", loading);
+    }
+    if (typeof status.setAttribute === "function") {
+      status.setAttribute("aria-busy", String(loading));
+    }
     if (loading) {
       status.hidden = false;
       status.textContent = message;
     } else {
-      status.classList?.remove("is-loading");
+      if (status.classList) {
+        status.classList.remove("is-loading");
+      }
       status.hidden = true;
       status.textContent = "";
     }
@@ -150,7 +183,7 @@
     list.replaceChildren();
     for (const item of items) {
       const li = document.createElement("li");
-      li.textContent = item; // Render recipe text safely
+      li.textContent = item;
       list.append(li);
     }
   }
@@ -163,19 +196,22 @@
     const expanded = itemCount < collapseAt;
     list.hidden = !expanded;
     button.setAttribute("aria-expanded", String(expanded));
-    button.onclick = () => {
+    button.onclick = function () {
       const nextExpanded = button.getAttribute("aria-expanded") !== "true";
       button.setAttribute("aria-expanded", String(nextExpanded));
       list.hidden = !nextExpanded;
     };
   }
 
-  function renderRecipe(data, root = document) {
+  function renderRecipe(data, root) {
+    if (typeof root === "undefined") {
+      root = document;
+    }
     const status = root.getElementById("recipe-status");
     const model = toDisplayModel(data);
 
     if (!model) {
-      if (data?.isDish === false) {
+      if (data && data.isDish === false) {
         if (data.dishCount >= 2) {
           renderMessage(
             "The selection contains multiple dishes. Choose one dish at a time.",
@@ -223,7 +259,7 @@
     if (references) {
       references.replaceChildren();
       for (const ref of Array.isArray(model.references) ? model.references : []) {
-        const href = safeHttpUrl(ref?.url);
+        const href = safeHttpUrl(ref ? ref.url : undefined);
         if (!href) continue;
         const a = document.createElement("a");
         a.href = href;
@@ -235,12 +271,22 @@
     }
 
     if (status) {
-      status.classList?.remove("is-loading");
-      status.setAttribute?.("aria-busy", "false");
+      if (status.classList) {
+        status.classList.remove("is-loading");
+      }
+      if (typeof status.setAttribute === "function") {
+        status.setAttribute("aria-busy", "false");
+      }
       status.hidden = true;
       status.textContent = "";
     }
   }
 
-  globalThis.CooksRender = { demoRecipe, setText, renderRecipe, renderMessage, setLoading };
+  globalThis.CooksRender = {
+    demoRecipe: demoRecipe,
+    setText: setText,
+    renderRecipe: renderRecipe,
+    renderMessage: renderMessage,
+    setLoading: setLoading,
+  };
 })();

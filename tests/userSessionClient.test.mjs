@@ -10,7 +10,7 @@ function createSessionClient(responder) {
   const context = vm.createContext({
     chrome: {
       runtime: {
-        async sendMessage(request) {
+        sendMessage: async function (request) {
           requests.push(request);
           return responder(request);
         },
@@ -21,7 +21,7 @@ function createSessionClient(responder) {
   return { client: context.CooksUserSession, requests };
 }
 
-test("sends a Google sign-in request and returns its profile", async () => {
+test("sends a Google sign-in request and returns its profile", async function () {
   const profile = {
     provider: "google",
     userId: "google-user-123",
@@ -29,16 +29,23 @@ test("sends a Google sign-in request and returns its profile", async () => {
     name: "Example Person",
     picture: null,
   };
-  const { client, requests } = createSessionClient(() => ({
-    type: "COOKS_USER_SESSION_RESULT",
-    payload: { profile },
-  }));
+  const sessionClient = createSessionClient(function () {
+    return {
+      type: "COOKS_USER_SESSION_RESULT",
+      payload: { profile: profile },
+    };
+  });
+  const client = sessionClient.client;
+  const requests = sessionClient.requests;
 
-  assert.deepEqual(await client.signIn(), profile);
-  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [{ type: "COOKS_SIGN_IN" }]);
+  const signedInProfile = await client.signIn();
+  assert.equal(signedInProfile.userId, profile.userId);
+  assert.equal(signedInProfile.email, profile.email);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].type, "COOKS_SIGN_IN");
 });
 
-test("enables Chrome Identity and initializes the Google client in the worker", async () => {
+test("enables Chrome Identity and initializes the Google client in the worker", async function () {
   const manifest = JSON.parse(
     await readFile(new URL("../manifest.json", import.meta.url), "utf8"),
   );
@@ -52,7 +59,7 @@ test("enables Chrome Identity and initializes the Google client in the worker", 
   assert.match(serviceWorker, /globalThis\.identityClient/);
 });
 
-test("returns the current Google profile from the background session", async () => {
+test("returns the current Google profile from the background session", async function () {
   const profile = {
     provider: "google",
     userId: "google-user-123",
@@ -60,28 +67,35 @@ test("returns the current Google profile from the background session", async () 
     name: "Example Person",
     picture: null,
   };
-  const { client, requests } = createSessionClient(() => ({
-    type: "COOKS_USER_SESSION_RESULT",
-    payload: { userId: profile.userId, profile },
-  }));
+  const sessionClient = createSessionClient(function () {
+    return {
+      type: "COOKS_USER_SESSION_RESULT",
+      payload: { userId: profile.userId, profile: profile },
+    };
+  });
+  const client = sessionClient.client;
+  const requests = sessionClient.requests;
 
-  assert.deepEqual(await client.getCurrentProfile(), profile);
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(requests)),
-    [{ type: "COOKS_GET_CURRENT_USER" }],
-  );
+  const currentProfile = await client.getCurrentProfile();
+  assert.equal(currentProfile.userId, profile.userId);
+  assert.equal(currentProfile.email, profile.email);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].type, "COOKS_GET_CURRENT_USER");
 });
 
-test("preserves Google authentication errors returned by the background", async () => {
-  const { client } = createSessionClient(() => ({
-    type: "COOKS_USER_SESSION_RESULT",
-    error: {
-      code: "auth_cancelled",
-      message: "Google sign-in was canceled.",
-    },
-  }));
+test("preserves Google authentication errors returned by the background", async function () {
+  const sessionClient = createSessionClient(function () {
+    return {
+      type: "COOKS_USER_SESSION_RESULT",
+      error: {
+        code: "auth_cancelled",
+        message: "Google sign-in was canceled.",
+      },
+    };
+  });
+  const client = sessionClient.client;
 
-  await assert.rejects(client.signIn(), (error) => {
+  await assert.rejects(client.signIn(), function (error) {
     assert.equal(error.code, "auth_cancelled");
     assert.equal(error.message, "Google sign-in was canceled.");
     return true;

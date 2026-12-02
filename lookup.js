@@ -1,6 +1,6 @@
 // Context-menu recipe lookup
  
-(() => {
+(function () {
   if (globalThis.__cooksLookupLoaded) return;
   globalThis.__cooksLookupLoaded = true;
  
@@ -9,17 +9,24 @@
  
   // Format lookup errors
   function describeError(result) {
-    const error = result?.error || {};
+    const error = result && result.error ? result.error : {};
     if (error.code === "image_not_supported") {
       return "Image recognition isn't available yet. Try highlighting the dish name instead.";
     }
-    const message =
-      error.message || result?.message || "The recipe request could not be completed.";
+    let responseMessage = "The recipe request could not be completed.";
+    if (result && result.message) {
+      responseMessage = result.message;
+    }
+    if (error.message) {
+      responseMessage = error.message;
+    }
     const details = [
       error.code,
       Number.isInteger(error.status) ? `HTTP ${error.status}` : null
     ].filter(Boolean);
-    return details.length ? `${message} (${details.join(", ")})` : message;
+    return details.length
+      ? responseMessage + " (" + details.join(", ") + ")"
+      : responseMessage;
   }
 
   function unavailableResult() {
@@ -50,10 +57,12 @@
       return;
     }
  
-    if (id !== lookupId || !card.isOpen()) return; 
+    if (id !== lookupId || !card.isOpen()) return;
  
-    const result = response?.payload || unavailableResult();
-    if (response?.type === "COOKS_RECIPE_RESULT" && result?.ok) {
+    const result = response && response.payload
+      ? response.payload
+      : unavailableResult();
+    if (response && response.type === "COOKS_RECIPE_RESULT" && result.ok) {
       card.update(result.data);
     } else {
       card.showMessage(describeError(result));
@@ -62,16 +71,18 @@
  
   function runLookup(text) {
     if (text.length > MAX_TEXT_LENGTH) {
-      globalThis.__cooksCard?.open(null, {
-        title: "Selection too long",
-        status: "Highlight just the dish name and try again."
-      });
+      if (globalThis.__cooksCard) {
+        globalThis.__cooksCard.open(null, {
+          title: "Selection too long",
+          status: "Highlight just the dish name and try again.",
+        });
+      }
       return;
     }
     return ask(
       {
         type: "IDENTIFY_DISH_FROM_TEXT",
-        payload: { text, pageUrl: window.location.href }
+        payload: { text: text, pageUrl: window.location.href }
       },
       {
         imageUrl: findImageNearSelection(),
@@ -85,7 +96,7 @@
 
   function findImageNearSelection() {
     const selection = window.getSelection();
-    if (!selection?.rangeCount) return "";
+    if (!selection || !selection.rangeCount) return "";
 
     const range = selection.getRangeAt(0);
     const textRect = range.getBoundingClientRect();
@@ -120,7 +131,10 @@
       }
     }
 
-    return closestImage?.currentSrc || closestImage?.src || "";
+    if (!closestImage) {
+      return "";
+    }
+    return closestImage.currentSrc || closestImage.src || "";
   }
  
   function runImageLookup(imageUrl, imageDetails, imagePermissionGranted) {
@@ -128,27 +142,31 @@
       {
         type: "IDENTIFY_DISH_FROM_IMAGE",
         payload: {
-          imageUrl,
-          altText: imageDetails?.altText || "",
-          imageWidth: imageDetails?.imageWidth,
-          imageHeight: imageDetails?.imageHeight,
+          imageUrl: imageUrl,
+          altText: imageDetails && imageDetails.altText ? imageDetails.altText : "",
+          imageWidth: imageDetails ? imageDetails.imageWidth : undefined,
+          imageHeight: imageDetails ? imageDetails.imageHeight : undefined,
           pageUrl: window.location.href,
-          imagePermissionGranted
+          imagePermissionGranted: imagePermissionGranted,
         }
       },
-      { imageUrl, title: "Selected image", status: "Looking at this image…", loading: true }
+      {
+        imageUrl: imageUrl,
+        title: "Selected image",
+        status: "Looking at this image…",
+        loading: true,
+      }
     );
   }
  
-  chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type !== "COOKS_SHOW_LOOKUP") return;
-    const {
-      selectionType,
-      fallbackText,
-      fallbackImageUrl,
-      fallbackImageDetails,
-      imagePermissionGranted
-    } = message.payload || {};
+  chrome.runtime.onMessage.addListener(function (message) {
+    if (!message || message.type !== "COOKS_SHOW_LOOKUP") return;
+    const payload = message.payload || {};
+    const selectionType = payload.selectionType;
+    const fallbackText = payload.fallbackText;
+    const fallbackImageUrl = payload.fallbackImageUrl;
+    const fallbackImageDetails = payload.fallbackImageDetails;
+    const imagePermissionGranted = payload.imagePermissionGranted;
 
     if (selectionType === "image") {
       if (fallbackImageUrl) {
@@ -157,7 +175,14 @@
       return;
     }
  
-    const text = window.getSelection()?.toString().trim() || fallbackText?.trim();
+    const selection = window.getSelection();
+    let text = "";
+    if (selection) {
+      text = selection.toString().trim();
+    }
+    if (!text && typeof fallbackText === "string") {
+      text = fallbackText.trim();
+    }
     if (text) runLookup(text);
   });
 })();
