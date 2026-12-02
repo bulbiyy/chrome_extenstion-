@@ -60,7 +60,25 @@ class FakeDataTransfer {
   }
 }
 
-function createPopupHarness(storageData = {}, protocol = "https:", sessionOverrides = {}) {
+function createPopupHarness(
+  storageData = {},
+  protocol = "https:",
+  sessionOverrides = {},
+  fetchImpl,
+) {
+  if (typeof sessionOverrides === "function") {
+    fetchImpl = sessionOverrides;
+    sessionOverrides = {};
+  }
+  if (typeof fetchImpl !== "function") {
+    fetchImpl = async () => ({
+      ok: false,
+      status: 404,
+      async json() {
+        return { query: { pages: {} } };
+      },
+    });
+  }
   const ids = [
     "dish-name",
     "recipe-status",
@@ -577,6 +595,16 @@ test("uses a dish-matched Commons image and saves its visible attribution", asyn
   const { context, elements, storageData } = createPopupHarness(
     {},
     "https:",
+    {
+      async getCurrentProfile() {
+        return {
+          provider: "google",
+          userId: "user-123",
+          email: "person@example.com",
+          name: "Example Person",
+        };
+      },
+    },
     async (url) => {
       searchedUrls.push(url);
       return {
