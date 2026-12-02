@@ -574,6 +574,7 @@ test("handles selected text that is not a dish", async () => {
   });
 });
 
+// test addition
 test("handles low-confidence dish identification", async () => {
   const detectDishFromText = createGeminiClient({
     apiKey: API_KEY,
